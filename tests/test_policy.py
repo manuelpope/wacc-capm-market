@@ -333,3 +333,44 @@ def test_the_capital_structure_says_on_what_it_is_based(tmp_path):
     # so the answer says which is which.
     assert "market value of the equity" in body["inputs"]["capital_structure_basis"]
     assert body["inputs"]["debt_weight"] + body["inputs"]["equity_weight"] == pytest.approx(1.0)
+
+
+def test_the_policy_carries_the_synthetic_rating_table():
+    policy = Policy()
+
+    ratings = [band.rating for band in policy.rating_bands]
+    assert ratings == ["AAA", "AA", "A", "BBB", "BB", "B"]
+    # The spread grows as the rating falls.
+    spreads = [band.spread for band in policy.rating_bands]
+    assert spreads == sorted(spreads)
+    assert policy.worst_rating == "CCC"
+    assert policy.worst_rating_spread > spreads[-1]
+    assert policy.coupon_gap_warning == 0.01
+    assert policy.max_cost_of_debt == 0.20
+
+
+def test_the_rating_table_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv(
+        "WACC_LAB_RATING_BANDS",
+        '[{"rating": "AAA", "min_coverage": 10, "spread": 0.01}]',
+    )
+
+    policy = Policy.from_env()
+
+    assert len(policy.rating_bands) == 1
+    assert policy.rating_bands[0].rating == "AAA"
+
+
+def test_a_rating_table_that_cannot_be_read_is_ignored(monkeypatch):
+    monkeypatch.setenv("WACC_LAB_RATING_BANDS", "not json")
+
+    policy = Policy.from_env()
+
+    assert len(policy.rating_bands) == 6
+
+
+def test_the_policy_reports_the_rating_table_it_applied():
+    reported = Policy().as_dict()["rating_bands"]
+
+    assert reported[0] == {"rating": "AAA", "min_coverage": 15.0, "spread": 0.0054}
+    assert len(reported) == 6

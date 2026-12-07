@@ -30,7 +30,10 @@ SYSTEM_PROMPT = (
 # field -> (label, accept range, plausible range, output key)
 ESTIMABLE_FIELDS: dict[str, dict] = {
     "pretax_cost_of_debt": {
-        "label": "annual pre-tax cost of debt (blended with existing debt and new issuance)",
+        "label": (
+            "annual pre-tax cost of debt (the yield the debt trades at today, "
+            "used when the interest coverage cannot be computed)"
+        ),
         "accept": (0.0, 0.30),
         "plausible": (0.005, 0.20),
         "output_key": "pretax_cost_of_debt",
@@ -63,7 +66,13 @@ ESTIMABLE_FIELDS: dict[str, dict] = {
 
 # Which provider source means "Yahoo could not compute this".
 GAP_SOURCES: dict[str, set[str]] = {
-    "pretax_cost_of_debt": {"estimated_rf_plus_spread", "unavailable"},
+    # A financial company is asked for its cost of debt: its own coverage
+    # says nothing, and the model knows how a bank borrows.
+    "pretax_cost_of_debt": {
+        "estimated_rf_plus_spread",
+        "unavailable",
+        "not_applicable_financial",
+    },
     "tax_rate": {"default", "unavailable"},
     "roe": {"unavailable"},
     "retention_ratio": {"unavailable"},

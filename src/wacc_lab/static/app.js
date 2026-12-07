@@ -183,6 +183,23 @@ function renderInputs(analysis) {
   }
 }
 
+// The credit of the company: the coverage of its interest, the rating it
+// implies and the coupon it actually pays, which is not the yield its
+// debt trades at.
+function creditOf(inputs) {
+  const parts = [];
+  if (inputs.synthetic_rating) {
+    parts.push(`${inputs.synthetic_rating} (coverage ${number(inputs.interest_coverage, 1)}x)`);
+  }
+  const coupon = inputs.trailing_cost_of_debt_coupon;
+  const market = inputs.pretax_cost_of_debt;
+  if (coupon !== null && coupon !== undefined && market !== null && market !== undefined) {
+    parts.push(`coupon ${pct(coupon)}`);
+  }
+  if (!parts.length) return "—";
+  return parts.join(" · ");
+}
+
 function renderSensitivity(grid) {
   const host = $("sensitivity");
   const legend = $("sensitivity-legend");
@@ -391,6 +408,7 @@ function render(analysis) {
   setText("wacc-kd", pct(inputs.pretax_cost_of_debt));
   setText("wacc-tax", pct(inputs.tax_rate));
   setText("wacc-kd-at", pct(wacc.after_tax_cost_of_debt));
+  setText("wacc-credit", creditOf(inputs));
   setText("wacc-wd", pct(wacc.debt_weight));
   setText("wacc-we", pct(wacc.equity_weight));
   setText("wacc-final", pct(wacc.wacc));

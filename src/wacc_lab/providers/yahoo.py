@@ -21,6 +21,13 @@ from datetime import datetime, timezone
 import pandas as pd
 import yfinance as yf
 
+from ..engine.credit import (
+    CreditAssessment,
+    interest_coverage,
+    is_financial_company,
+    market_cost_of_debt,
+    synthetic_rating,
+)
 from ..engine.normalization import normalized_average
 from ..models import Fundamentals
 from ..policy import Policy
@@ -268,11 +275,25 @@ class YahooProvider:
         interest_ttm, quarters_interest = _ttm(
             _row_series(q_income, INCOME_ROWS["interest_expense"])
         )
+        # The operating profit and the interest that go with it have to
+        # cover the same period: a year of interest is paired with the year
+        # of pre-tax income that goes with it, and a year of quarters with
+        # the quarters.
+        pretax_for_ebit = pretax_ttm
         if interest_ttm is None:
             # Annual statements hold years, not quarters: take the last fiscal year.
             interest_ttm = _value(
                 _row_series(a_income, INCOME_ROWS["interest_expense"]), 0
             )
+            pretax_for_ebit = _value(
+                _row_series(a_income, INCOME_ROWS["pretax_income"]), 0
+            )
+        interest_expense = abs(interest_ttm) if interest_ttm is not None else None
+        ebit_ttm = (
+            pretax_for_ebit + interest_expense
+            if pretax_for_ebit is not None and interest_expense is not None
+            else None
+        )
 
         fcf_ttm, quarters_cash = _ttm(
             _row_series(q_cashflow, CASHFLOW_ROWS["free_cash_flow"])
@@ -335,8 +356,18 @@ class YahooProvider:
             )
 
         tax_rate, tax_source = self._tax_rate(tax_ttm, pretax_ttm, info, warnings)
-        pretax_cost_of_debt, debt_source = self._cost_of_debt(
-            interest_ttm, total_debt, risk_free_rate, warnings
+        sector = info.get("sector")
+        industry = info.get("industry")
+        assessment = self._credit_assessment(
+            ebit_ttm,
+            interest_expense,
+            total_debt,
+            sector,
+            industry,
+            warnings,
+        )
+        pretax_cost_of_debt, debt_source, coupon = self._cost_of_debt(
+            assessment, interest_ttm, total_debt, risk_free_rate, warnings
         )
         roe = self._roe(net_income_ttm, equity_latest, equity_opening)
         roe_source = "yahoo" if roe is not None else "unavailable"
@@ -390,7 +421,9 @@ class YahooProvider:
         return Fundamentals(
             ticker=symbol,
             name=str(info.get("shortName") or info.get("longName") or symbol),
-            sector=info.get("sector"),
+            sector=sector,
+            industry=industry,
+            is_financial_company=assessment.reason == "financial_company",
             currency=quote_currency,
             financial_currency=financial_currency,
             fx_rate=fx_rate,
@@ -407,6 +440,13 @@ class YahooProvider:
             beta=beta,
             beta_source=beta_source,
             pretax_cost_of_debt=pretax_cost_of_debt,
+            trailing_cost_of_debt_coupon=coupon,
+            pretax_income_ttm=pretax_ttm,
+            interest_expense_ttm=interest_expense,
+            ebit_ttm=ebit_ttm,
+            interest_coverage=assessment.coverage,
+            synthetic_rating=assessment.rating,
+            credit_spread=assessment.spread,
             tax_rate=tax_rate,
             roe=roe,
             retention_ratio=retention,
@@ -420,6 +460,12 @@ class YahooProvider:
                 "risk_free_rate": "yahoo" if risk_free_rate is not None else "default",
                 "beta": beta_source,
                 "pretax_cost_of_debt": debt_source,
+                "trailing_cost_of_debt_coupon": "yahoo" if coupon is not None else "unavailable",
+                "interest_coverage": "yahoo" if assessment.coverage is not None else "unavailable",
+                "synthetic_rating": "synthetic_rating_table" if assessment.rating else "unavailable",
+                "credit_spread": "synthetic_rating_table" if assessment.spread is not None else "unavailable",
+                "pretax_income_ttm": "yahoo" if pretax_ttm is not None else "unavailable",
+                "interest_expense_ttm": "yahoo" if interest_ttm is not None else "unavailable",
                 "tax_rate": tax_source,
                 "roe": roe_source,
                 "retention_ratio": retention_source,
@@ -554,15 +600,91 @@ class YahooProvider:
         )
         return self.policy.default_tax_rate, "default"
 
+    def _credit_assessment(
+        self,
+        ebit: float | None,
+        interest: float | None,
+        total_debt: float | None,
+        sector: str | None,
+        industry: str | None,
+        warnings: list[str],
+    ) -> CreditAssessment:
+        """What is known about the credit of the company.
+
+        The interest coverage decides the synthetic rating, and the rating
+        decides the spread that the debt pays over the risk-free rate.
+        """
+        if is_financial_company(
+            sector,
+            industry,
+            self.policy.financial_sectors,
+            self.policy.financial_industries,
+        ):
+            # The debt of a bank is its deposits, and the interest it pays
+            # is what it gives to them. The coverage says nothing about its
+            # credit, so nothing is computed.
+            warnings.append(
+                "[pretax_cost_of_debt] this is a financial company: its debt is "
+                "deposits and its interest is what it pays to them, so the interest "
+                "coverage says nothing about its credit and the cost of the debt was "
+                "not computed"
+            )
+            return CreditAssessment(reason="financial_company")
+
+        coverage = interest_coverage(ebit, interest)
+        if coverage is None:
+            return CreditAssessment(reason="no_interest_expense")
+
+        rating, spread = synthetic_rating(
+            coverage,
+            self.policy.rating_bands,
+            self.policy.worst_rating,
+            self.policy.worst_rating_spread,
+        )
+        if coverage <= 0:
+            warnings.append(
+                f"[pretax_cost_of_debt] the operating profit of this company does not "
+                f"cover its interest, the worst synthetic rating "
+                f"({self.policy.worst_rating}, {self.policy.worst_rating_spread:.2%} "
+                "spread) was used"
+            )
+        return CreditAssessment(
+            coverage=coverage,
+            rating=rating,
+            spread=spread,
+            reason="coverage",
+        )
+
     def _cost_of_debt(
         self,
+        assessment: CreditAssessment,
         interest_ttm: float | None,
         total_debt: float | None,
         risk_free_rate: float | None,
         warnings: list[str],
-    ) -> tuple[float, str]:
-        if interest_ttm and total_debt and total_debt > 0 and interest_ttm > 0:
-            return interest_ttm / total_debt, "yahoo"
+    ) -> tuple[float | None, str, float | None]:
+        """The cost of the debt that the WACC uses, and the coupon it pays.
+
+        The cost of the capital of a company is the yield of its debt at
+        market, not the coupon it signed at. The coupon is kept as a
+        diagnostic, because the gap between the two says whether the debt
+        was issued in another rate environment.
+        """
+        coupon: float | None = None
+        if interest_ttm and total_debt and total_debt > 0:
+            coupon = abs(interest_ttm) / total_debt
+
+        if assessment.reason == "financial_company":
+            # The analyst model is asked for this one, as it is asked for
+            # any other input that cannot be read.
+            return None, "not_applicable_financial", coupon
+
+        if assessment.spread is not None and risk_free_rate is not None:
+            cost = market_cost_of_debt(
+                risk_free_rate, assessment.spread, self.policy.max_cost_of_debt
+            )
+            return cost, "market_synthetic_rating", coupon
+
         base = (
             risk_free_rate
             if risk_free_rate is not None
@@ -570,9 +692,14 @@ class YahooProvider:
         )
         warnings.append(
             "[pretax_cost_of_debt] interest expense is unavailable, the cost of debt was "
-            "estimated as the risk-free rate plus 1.5%"
+            "estimated as the risk-free rate plus "
+            f"{self.policy.default_cost_of_debt_spread:.1%}"
         )
-        return base + self.policy.default_cost_of_debt_spread, "estimated_rf_plus_spread"
+        return (
+            base + self.policy.default_cost_of_debt_spread,
+            "estimated_rf_plus_spread",
+            coupon,
+        )
 
     @staticmethod
     def _roe(

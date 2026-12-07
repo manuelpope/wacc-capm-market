@@ -364,6 +364,9 @@ WACC_LAB_COST_OF_DEBT_SPREAD=0.015     # when the cost of debt cannot be compute
 WACC_LAB_DEFAULT_BETA=1.0              # when no beta can be read or computed
 WACC_LAB_TERMINAL_VALUE_SHARE_LIMIT=0.85   # above this, the result lives on the perpetuity
 WACC_LAB_EXTREME_UPSIDE_LIMIT=5.0      # above this, the answer is more sensitive than the price
+WACC_LAB_RATING_BANDS=                 # the synthetic rating table, as a JSON list
+WACC_LAB_COST_OF_DEBT_COUPON_GAP=0.01  # above this gap between coupon and yield, the answer warns
+WACC_LAB_MAX_COST_OF_DEBT=0.20         # the ceiling of the cost of debt
 ```
 
 The analyst model takes its configuration the same way:
@@ -412,10 +415,18 @@ This is the honest list. None of these are hidden behind defaults.
 5. **Beta is raw.** Yahoo's 5-year monthly beta, with no Blume adjustment, no
    country risk, no size premium and no idiosyncratic risk adjustment. The ERP is
    a fixed 5.00%, not estimated.
-6. **The cost of debt is approximate.** Interest expense over the *latest* total
-   debt, not the average debt of the period. For companies that changed their
-   debt level during the year the ratio is biased, and interest expense that nets
-   against interest income understates the true cost.
+6. **The cost of debt is a synthetic estimate.** The debt trades at the
+   risk-free rate plus the spread of the rating that the interest coverage
+   implies, following the method of Damodaran. The spread table is a set of
+   published averages, not the yield of the bonds of this particular company:
+   the tool does not know the maturity of its debt, so it cannot price it, and
+   the debt is carried in the weights at its book value. The trailing coupon is
+   reported next to the estimate, and the answer warns when the two differ by
+   more than a point, which is what happens with a debt issued when the rates
+   were lower. For a bank or an insurer the rule does not apply at all: their
+   debt is deposits, so the analyst model is asked for the cost of the debt and
+   the answer says that the valuation of a financial company is indicative at
+   best.
 7. **The capital structure is incomplete.** Market cap plus total debt. Operating
    leases, pensions, minority interests, preferred stock and unfunded obligations
    are ignored.

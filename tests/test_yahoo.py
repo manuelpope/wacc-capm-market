@@ -350,3 +350,105 @@ def test_an_unknown_ticker_is_reported_as_such(yahoo_data):
         YahooProvider().fetch("NOPE")
 
     assert "not a known Yahoo Finance ticker" in str(raised.value)
+
+
+# ------------------------------------------------------------------ the credit
+
+
+def test_the_provider_computes_the_coverage_and_the_rating(yahoo_data):
+    payload = simple_payload()
+    # A pre-tax income of 120 and an interest of 20 by quarter: an EBIT of
+    # 140 over an interest of 20 is a coverage of seven times.
+    payload["quarterly_income_stmt"] = frame(
+        {
+            "Net Income": [100.0, 100.0, 100.0, 100.0],
+            "Pretax Income": [120.0, 120.0, 120.0, 120.0],
+            "Total Revenue": [500.0, 500.0, 500.0, 500.0],
+            "Interest Expense": [20.0, 20.0, 20.0, 20.0],
+            "Diluted Average Shares": [10.0, 10.0, 10.0, 10.0],
+        },
+        QUARTERS,
+    )
+    yahoo_data["TEST"] = FakeTicker(payload)
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    assert fundamentals.ebit_ttm == pytest.approx(560.0)
+    assert fundamentals.interest_coverage == pytest.approx(7.0)
+    assert fundamentals.synthetic_rating == "A"
+    assert fundamentals.credit_spread == pytest.approx(0.0105)
+    # The cost of the debt that the WACC uses is the yield at market.
+    assert fundamentals.pretax_cost_of_debt == pytest.approx(0.051 + 0.0105)
+    assert fundamentals.field_sources["pretax_cost_of_debt"] == "market_synthetic_rating"
+
+
+def test_the_coupon_stays_as_a_diagnostic(yahoo_data):
+    yahoo_data["TEST"] = FakeTicker(simple_payload())
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    # The coupon is what the company pays: eighty of interest over two
+    # hundred of debt.
+    assert fundamentals.trailing_cost_of_debt_coupon == pytest.approx(0.40)
+
+
+def test_a_company_that_does_not_cover_its_interest_gets_the_worst_rating(yahoo_data):
+    payload = simple_payload()
+    payload["quarterly_income_stmt"] = frame(
+        {
+            "Net Income": [-100.0, -100.0, -100.0, -100.0],
+            "Pretax Income": [-120.0, -120.0, -120.0, -120.0],
+            "Total Revenue": [500.0, 500.0, 500.0, 500.0],
+            "Interest Expense": [20.0, 20.0, 20.0, 20.0],
+        },
+        QUARTERS,
+    )
+    yahoo_data["TEST"] = FakeTicker(payload)
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    assert fundamentals.interest_coverage <= 0
+    assert fundamentals.synthetic_rating == "CCC"
+    assert fundamentals.credit_spread == pytest.approx(0.08)
+    assert any("does not cover" in warning for warning in fundamentals.warnings)
+
+
+def test_a_company_without_an_interest_expense_falls_back(yahoo_data):
+    payload = simple_payload()
+    payload["quarterly_income_stmt"] = frame(
+        {"Net Income": [100.0, 100.0, 100.0, 100.0]}, QUARTERS
+    )
+    yahoo_data["TEST"] = FakeTicker(payload)
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    assert fundamentals.credit_spread is None
+    assert fundamentals.pretax_cost_of_debt == pytest.approx(0.051 + 0.015)
+    assert (
+        fundamentals.field_sources["pretax_cost_of_debt"]
+        == "estimated_rf_plus_spread"
+    )
+
+
+def test_a_bank_is_flagged_and_gets_no_cost_of_debt(yahoo_data):
+    payload = simple_payload()
+    payload["info"]["sector"] = "Financial Services"
+    payload["info"]["industry"] = "Banks - Diversified"
+    yahoo_data["TEST"] = FakeTicker(payload)
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    assert fundamentals.is_financial_company is True
+    assert fundamentals.synthetic_rating is None
+    assert fundamentals.credit_spread is None
+    assert fundamentals.pretax_cost_of_debt is None
+    assert (
+        fundamentals.field_sources["pretax_cost_of_debt"]
+        == "not_applicable_financial"
+    )
+    assert any("deposits" in warning for warning in fundamentals.warnings)

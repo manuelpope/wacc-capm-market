@@ -162,3 +162,34 @@ def test_a_ticker_that_does_not_exist_is_a_404(client):
     response = client.get("/api/analysis/NOTATICKERATALL")
 
     assert response.status_code == 404
+
+
+def test_the_cost_of_the_debt_is_never_below_the_risk_free_rate(client):
+    # The old rule used the coupon of the debt, and for a company whose
+    # debt was issued when the rates were lower that coupon sits below the
+    # risk-free rate, which is impossible for debt issued today.
+    for symbol in ("T", "VZ", "DUK"):
+        body = client.get(f"/api/analysis/{symbol}").json()
+
+        assert body["inputs"]["pretax_cost_of_debt"] >= body["inputs"]["risk_free_rate"]
+        assert body["inputs"]["synthetic_rating"] in {
+            "AAA",
+            "AA",
+            "A",
+            "BBB",
+            "BB",
+            "B",
+            "CCC",
+        }
+        assert body["inputs"]["interest_coverage"] > 0
+
+
+def test_the_coupon_of_an_old_debt_is_reported_next_to_its_yield(client):
+    body = client.get("/api/analysis/T").json()
+
+    assert body["inputs"]["trailing_cost_of_debt_coupon"] < body["inputs"][
+        "pretax_cost_of_debt"
+    ]
+    assert any(
+        "issued when the rates were lower" in warning for warning in body["warnings"]
+    ), body["warnings"]

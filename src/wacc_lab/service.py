@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .db import Store, utcnow_iso
+from .engine.credit import market_cost_of_debt
 from .engine.growth import GrowthInputs, apply_growth_caps, compute_growth
 from .engine.sensitivity import DEFAULT_SPAN, DEFAULT_STEP, compute_sensitivity
 from .engine.valuation import ValuationInputs, compute_valuation
@@ -27,7 +28,7 @@ from .models import (
     ValuationBreakdown,
     WaccBreakdown,
 )
-from .policy import Policy
+from .policy import COST_OF_DEBT_RULE_ID, Policy
 from .providers.analyst import AnalystEstimate, AnalystExtractor, missing_gaps
 from .providers.base import FundamentalsProvider, ProviderError
 from .providers.news import NewsProvider
@@ -249,6 +250,7 @@ class AnalysisService:
             elif (
                 not fundamentals.field_sources
                 or fundamentals.schema_version != SNAPSHOT_SCHEMA_VERSION
+                or fundamentals.cost_of_debt_rule != COST_OF_DEBT_RULE_ID
             ):
                 # A snapshot written by an older version cannot be used: it would
                 # be read with missing fields and the analyst step would not know
@@ -380,12 +382,8 @@ class AnalysisService:
             "",
             warnings,
         )
-        pretax_cost_of_debt = self._resolve(
-            active.pretax_cost_of_debt,
-            fundamentals.pretax_cost_of_debt,
-            risk_free_rate + self.policy.default_cost_of_debt_spread,
-            "the cost of debt was not available, the risk-free rate plus 1.5% was used",
-            warnings,
+        pretax_cost_of_debt = self._resolve_cost_of_debt(
+            active, fundamentals, risk_free_rate, warnings
         )
         tax_rate = self._resolve(
             active.tax_rate,
@@ -394,6 +392,14 @@ class AnalysisService:
             "the tax rate was not available, 21.0% was used",
             warnings,
         )
+
+        if fundamentals.is_financial_company:
+            warnings.append(
+                "this is a bank or an insurer: its debt is deposits, the interest "
+                "coverage says nothing about its credit, and the capital structure of "
+                "a financial company is not comparable with the one of an industrial "
+                "one, so this valuation is indicative at best"
+            )
 
         debt_weight, equity_weight = self._capital_structure(
             fundamentals, active.debt_weight, warnings
@@ -424,6 +430,17 @@ class AnalysisService:
             "beta": beta,
             "beta_source": fundamentals.beta_source,
             "pretax_cost_of_debt": pretax_cost_of_debt,
+            "cost_of_debt_source": fundamentals.field_sources.get(
+                "pretax_cost_of_debt", "unavailable"
+            ),
+            "trailing_cost_of_debt_coupon": fundamentals.trailing_cost_of_debt_coupon,
+            "interest_coverage": fundamentals.interest_coverage,
+            "synthetic_rating": fundamentals.synthetic_rating,
+            "credit_spread": fundamentals.credit_spread,
+            "ebit_ttm": fundamentals.ebit_ttm,
+            "interest_expense_ttm": fundamentals.interest_expense_ttm,
+            "pretax_income_ttm": fundamentals.pretax_income_ttm,
+
             "tax_rate": tax_rate,
             "total_debt": fundamentals.total_debt,
             "cash": fundamentals.cash,
@@ -459,6 +476,8 @@ class AnalysisService:
             financial_currency=fundamentals.financial_currency,
             fx_rate=fundamentals.fx_rate,
             currency_mismatch=fundamentals.currency_mismatch,
+            is_financial_company=fundamentals.is_financial_company,
+            industry=fundamentals.industry,
             price=fundamentals.price,
             field_sources=fundamentals.field_sources,
             cache=CacheInfo(
@@ -499,6 +518,57 @@ class AnalysisService:
         if warning:
             warnings.append(warning)
         return fallback
+
+    def _resolve_cost_of_debt(
+        self,
+        overrides: Overrides,
+        fundamentals: Fundamentals,
+        risk_free_rate: float,
+        warnings: list[str],
+    ) -> float:
+        """The cost of the debt that the WACC uses.
+
+        The order is: what the analyst asked for by hand, then the yield of
+        the debt at market, then whatever the provider could read, and
+        finally the risk-free rate plus a spread.
+
+        The market estimate is recomputed here with the risk-free rate that
+        was resolved, so that a risk-free rate set by hand moves the cost of
+        the debt with it.
+        """
+        if overrides.pretax_cost_of_debt is not None:
+            if fundamentals.credit_spread is not None:
+                warnings.append(
+                    f"the cost of debt was set by hand "
+                    f"({overrides.pretax_cost_of_debt:.2%}) and the market estimate "
+                    f"({risk_free_rate + fundamentals.credit_spread:.2%}) was not used"
+                )
+            return overrides.pretax_cost_of_debt
+
+        if fundamentals.credit_spread is not None:
+            cost = market_cost_of_debt(
+                risk_free_rate,
+                fundamentals.credit_spread,
+                self.policy.max_cost_of_debt,
+            )
+            coupon = fundamentals.trailing_cost_of_debt_coupon
+            if coupon is not None and abs(coupon - cost) > self.policy.coupon_gap_warning:
+                direction = "lower" if coupon < cost else "higher"
+                warnings.append(
+                    f"the coupon of the debt is {coupon:.2%} but its yield at market is "
+                    f"{cost:.2%}: the debt was issued when the rates were "
+                    f"{direction}, and the WACC uses the market yield"
+                )
+            return cost
+
+        if fundamentals.pretax_cost_of_debt is not None:
+            return fundamentals.pretax_cost_of_debt
+
+        warnings.append(
+            "the cost of debt was not available, the risk-free rate plus "
+            f"{self.policy.default_cost_of_debt_spread:.1%} was used"
+        )
+        return risk_free_rate + self.policy.default_cost_of_debt_spread
 
     @staticmethod
     def _capital_structure(

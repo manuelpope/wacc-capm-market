@@ -52,11 +52,15 @@
       Blume adjustment, no country risk, no size premium and no idiosyncratic
       risk adjustment. The equity risk premium is a fixed 5.00%, not
       estimated.</li>
-      <li><strong>The cost of debt is approximate.</strong> Interest expense
-      over the <em>latest</em> total debt, not the average debt of the period.
-      For a company that changed its debt level during the year the ratio is
-      biased, and interest expense that nets against interest income
-      understates the true cost.</li>
+      <li><strong>The cost of debt is a synthetic estimate.</strong> The debt
+      trades at the risk-free rate plus the spread of the rating that the
+      interest coverage implies. The spread table is a set of published
+      averages: the tool does not know the maturity of the debt, so it cannot
+      price it, and the debt is carried in the weights at its book value. The
+      trailing coupon is reported next to the estimate, and the answer warns
+      when the two differ by more than a point — which is what happens with a
+      debt issued when the rates were lower. For a bank or an insurer the rule
+      does not apply at all: their debt is deposits.</li>
       <li><strong>The capital structure is incomplete.</strong> Market cap plus
       total debt. Operating leases, pensions, minority interests, preferred
       stock and unfunded obligations are ignored.</li>

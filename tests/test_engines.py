@@ -4,9 +4,20 @@ import math
 
 import pytest
 
+from wacc_lab.engine.credit import (
+    interest_coverage,
+    is_financial_company,
+    market_cost_of_debt,
+    synthetic_rating,
+)
 from wacc_lab.engine.growth import GrowthInputs, apply_growth_caps, compute_growth
 from wacc_lab.engine.valuation import ValuationInputs, compute_valuation
 from wacc_lab.engine.wacc import WaccInputs, compute_wacc
+from wacc_lab.policy import (
+    DEFAULT_RATING_BANDS,
+    WORST_RATING,
+    WORST_RATING_SPREAD,
+)
 
 
 # --------------------------------------------------------------------------- WACC
@@ -341,3 +352,74 @@ def test_the_growth_keeps_the_minimum_spread_when_it_can():
     assert growth == 0.07
     assert not any("keeps the" in reason for reason in reasons)
     assert not any("spread" in warning for warning in warnings)
+
+
+# ------------------------------------------------------------- the credit
+
+
+@pytest.mark.parametrize(
+    ("coverage", "expected"),
+    [
+        (56.0, "AAA"),
+        (15.0, "AA"),  # the lower bound of AAA is strict
+        (15.1, "AAA"),
+        (8.0, "AA"),
+        (7.9, "A"),
+        (5.0, "A"),
+        (4.9, "BBB"),
+        (3.5, "BBB"),
+        (3.4, "BB"),
+        (2.5, "BB"),
+        (2.4, "B"),
+        (1.5, "B"),
+        (1.4, "CCC"),
+        (0.0, "CCC"),
+        (-3.0, "CCC"),
+    ],
+)
+def test_the_coverage_decides_the_synthetic_rating(coverage, expected):
+    rating, _spread = synthetic_rating(
+        coverage, DEFAULT_RATING_BANDS, WORST_RATING, WORST_RATING_SPREAD
+    )
+
+    assert rating == expected
+
+
+def test_a_coverage_that_cannot_be_computed_gets_the_worst_rating():
+    rating, spread = synthetic_rating(
+        None, DEFAULT_RATING_BANDS, WORST_RATING, WORST_RATING_SPREAD
+    )
+
+    assert rating == WORST_RATING
+    assert spread == WORST_RATING_SPREAD
+
+
+def test_the_cost_of_the_debt_is_the_risk_free_rate_plus_the_spread():
+    cost = market_cost_of_debt(0.0502, 0.0157, 0.20)
+
+    assert cost == pytest.approx(0.0659)
+
+
+def test_the_cost_of_the_debt_never_goes_over_its_ceiling():
+    cost = market_cost_of_debt(0.05, 0.80, 0.20)
+
+    assert cost == 0.20
+
+
+def test_the_coverage_is_the_operating_profit_over_the_interest():
+    assert interest_coverage(120.0, 20.0) == pytest.approx(6.0)
+    assert interest_coverage(None, 20.0) is None
+    assert interest_coverage(120.0, None) is None
+    assert interest_coverage(120.0, 0.0) is None
+
+
+def test_a_bank_is_recognised_as_a_financial_company():
+    assert is_financial_company(
+        "Financial Services", "Banks - Diversified", ("Financial Services",), ("Banks",)
+    )
+    assert is_financial_company(
+        None, "Insurance - Property & Casualty", ("Financial Services",), ("Insurance",)
+    )
+    assert not is_financial_company(
+        "Technology", "Consumer Electronics", ("Financial Services",), ("Banks",)
+    )

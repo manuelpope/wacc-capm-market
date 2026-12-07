@@ -14,9 +14,11 @@ applied, so that the reader knows which policy produced the number.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import asdict, dataclass
+from typing import Any
 
 
 def _float_env(name: str, fallback: float, low: float, high: float) -> float:
@@ -41,6 +43,75 @@ def _int_env(name: str, fallback: int, low: int, high: int) -> int:
     except ValueError:
         return fallback
     return max(low, min(high, value))
+
+
+@dataclass(frozen=True)
+class RatingBand:
+    """One band of the synthetic rating, and the spread of that rating.
+
+    The band is the one of the interest coverage: a company that covers
+    its interest many times over is rated like a very safe one, and pays
+    almost the risk-free rate.
+    """
+
+    rating: str
+    min_coverage: float
+    spread: float
+    # The lower bound belongs to the band, except for the first one, which
+    # is the strict one: a coverage of exactly fifteen is not "more than
+    # fifteen".
+    inclusive: bool = True
+
+
+# The synthetic rating and the spread of each rating, following the method
+# of Damodaran for the companies of the United States: the interest
+# coverage of a company decides the rating it would get, and the rating
+# decides the spread it pays over the risk-free rate.
+DEFAULT_RATING_BANDS: tuple[RatingBand, ...] = (
+    RatingBand("AAA", 15.0, 0.0054, inclusive=False),
+    RatingBand("AA", 8.0, 0.0076),
+    RatingBand("A", 5.0, 0.0105),
+    RatingBand("BBB", 3.5, 0.0157),
+    RatingBand("BB", 2.5, 0.0271),
+    RatingBand("B", 1.5, 0.0445),
+)
+
+# The rating of a company that does not cover its interest.
+WORST_RATING = "CCC"
+WORST_RATING_SPREAD = 0.08
+
+# The name of the rule that produces the cost of debt. It travels with the
+# snapshot, so that a snapshot computed with another rule is not read as
+# if it had been computed with this one.
+COST_OF_DEBT_RULE_ID = "synthetic_rating_spread_v1"
+
+
+def _rating_bands_env(name: str) -> tuple[RatingBand, ...] | None:
+    """The rating table, read from the environment as a JSON list."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, list) or not payload:
+        return None
+    bands: list[RatingBand] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            return None
+        try:
+            bands.append(
+                RatingBand(
+                    rating=str(item["rating"]),
+                    min_coverage=float(item["min_coverage"]),
+                    spread=float(item["spread"]),
+                )
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+    return tuple(bands)
 
 
 @dataclass(frozen=True)
@@ -77,10 +148,33 @@ class Policy:
     # Above this implied upside, the answer is reported as more sensitive to
     # the assumptions than to the price.
     extreme_upside_limit: float = 5.0
+    # The synthetic rating table that turns an interest coverage into the
+    # spread a company pays over the risk-free rate.
+    rating_bands: tuple[RatingBand, ...] = DEFAULT_RATING_BANDS
+    # The rating of a company that does not cover its interest.
+    worst_rating: str = WORST_RATING
+    worst_rating_spread: float = WORST_RATING_SPREAD
+    # Above this gap between the coupon of the debt and its market cost,
+    # the answer says that the debt was issued in another rate environment.
+    coupon_gap_warning: float = 0.01
+    # The ceiling of the cost of debt, so that a company in distress does
+    # not send the WACC to the moon.
+    max_cost_of_debt: float = 0.20
+    # The sectors whose "debt" is deposits: for them the interest coverage
+    # says nothing about their credit.
+    financial_sectors: tuple[str, ...] = ("Financial Services",)
+    financial_industries: tuple[str, ...] = (
+        "Banks",
+        "Insurance",
+        "Credit Services",
+        "Capital Markets",
+        "Financial Data",
+    )
 
     @classmethod
     def from_env(cls) -> Policy:
         """The rules as the environment asks for them."""
+        bands = _rating_bands_env("WACC_LAB_RATING_BANDS")
         return cls(
             equity_risk_premium=_float_env(
                 "WACC_LAB_EQUITY_RISK_PREMIUM", 0.05, 0.0, 0.25
@@ -105,8 +199,22 @@ class Policy:
             extreme_upside_limit=_float_env(
                 "WACC_LAB_EXTREME_UPSIDE_LIMIT", 5.0, 0.0, 100.0
             ),
+            rating_bands=bands if bands else DEFAULT_RATING_BANDS,
+            coupon_gap_warning=_float_env(
+                "WACC_LAB_COST_OF_DEBT_COUPON_GAP", 0.01, 0.0, 0.5
+            ),
+            max_cost_of_debt=_float_env("WACC_LAB_MAX_COST_OF_DEBT", 0.20, 0.0, 1.0),
         )
 
-    def as_dict(self) -> dict[str, float]:
+    def as_dict(self) -> dict[str, Any]:
         """The rules, as they are reported in every answer."""
-        return {key: value for key, value in asdict(self).items()}
+        rules: dict[str, Any] = dict(asdict(self))
+        rules["rating_bands"] = [
+            {
+                "rating": band.rating,
+                "min_coverage": band.min_coverage,
+                "spread": band.spread,
+            }
+            for band in self.rating_bands
+        ]
+        return rules

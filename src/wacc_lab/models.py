@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from .policy import COST_OF_DEBT_RULE_ID
+
 # Bumped whenever the shape of a snapshot changes, so a snapshot written by
 # an older version is refreshed instead of being read with missing fields.
-SNAPSHOT_SCHEMA_VERSION = 2
+SNAPSHOT_SCHEMA_VERSION = 3
 
 
 class Fundamentals(BaseModel):
@@ -17,6 +20,10 @@ class Fundamentals(BaseModel):
     ticker: str
     name: str
     sector: str | None = None
+    industry: str | None = None
+    # A bank, an insurer or another financial company: its "debt" is
+    # deposits and the interest coverage says nothing about its credit.
+    is_financial_company: bool = False
     currency: str | None = None
     # The currency of the accounts. It is not always the currency of the
     # quote: an American depository receipt of a European company is
@@ -43,7 +50,25 @@ class Fundamentals(BaseModel):
     risk_free_rate: float | None = None
     beta: float | None = None
     beta_source: str = "unavailable"
+    # The cost of the debt that the WACC uses. It is the yield of the debt
+    # at market, not the coupon that the debt was signed at.
     pretax_cost_of_debt: float | None = None
+    # The coupon of the debt: what the company actually pays. It is kept as
+    # a diagnostic, because it says whether the debt was issued in another
+    # rate environment.
+    trailing_cost_of_debt_coupon: float | None = None
+    # The credit of the company: how many times the operating profit
+    # covers the interest, the rating that implies and the spread it pays.
+    pretax_income_ttm: float | None = None
+    interest_expense_ttm: float | None = None
+    ebit_ttm: float | None = None
+    interest_coverage: float | None = None
+    synthetic_rating: str | None = None
+    credit_spread: float | None = None
+    # Which rule produced the cost of the debt. A snapshot that was
+    # computed with another rule is not read as if it had been computed
+    # with this one.
+    cost_of_debt_rule: str = COST_OF_DEBT_RULE_ID
     tax_rate: float | None = None
 
     roe: float | None = None
@@ -210,6 +235,10 @@ class AnalysisResult(BaseModel):
     ticker: str
     name: str
     sector: str | None = None
+    industry: str | None = None
+    # A bank, an insurer or another financial company: its "debt" is
+    # deposits and the interest coverage says nothing about its credit.
+    is_financial_company: bool = False
     currency: str | None = None
     # The currency of the accounts, and the rate that was used to bring
     # them into the currency of the quote. They are the same for most of
@@ -233,7 +262,7 @@ class AnalysisResult(BaseModel):
     # The rules of the business that produced the answer: the premium of
     # the market, the ceiling of the growth, the horizons and the values
     # that were used when the provider could not supply one.
-    policy: dict[str, float] = Field(default_factory=dict)
+    policy: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _no_number_is_not_finite(self) -> AnalysisResult:

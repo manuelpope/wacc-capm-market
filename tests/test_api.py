@@ -33,7 +33,14 @@ SAMPLE = Fundamentals(
     risk_free_rate=0.05,
     beta=1.0,
     beta_source="yahoo",
-    pretax_cost_of_debt=0.06,
+    pretax_cost_of_debt=0.068,
+    trailing_cost_of_debt_coupon=0.04,
+    pretax_income_ttm=400.0,
+    interest_expense_ttm=100.0,
+    ebit_ttm=500.0,
+    interest_coverage=5.0,
+    synthetic_rating="A",
+    credit_spread=0.018,
     tax_rate=0.25,
     roe=0.20,
     retention_ratio=0.50,
@@ -42,7 +49,11 @@ SAMPLE = Fundamentals(
     revenue_ttm=2000.0,
     fetched_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
     field_sources={
-        "pretax_cost_of_debt": "yahoo",
+        "pretax_cost_of_debt": "market_synthetic_rating",
+        "trailing_cost_of_debt_coupon": "yahoo",
+        "interest_coverage": "yahoo",
+        "synthetic_rating": "synthetic_rating_table",
+        "credit_spread": "synthetic_rating_table",
         "tax_rate": "yahoo",
         "roe": "yahoo",
         "retention_ratio": "yahoo",
@@ -150,13 +161,13 @@ def test_wacc_decomposition_matches_the_sample_numbers(client):
     body = test_client.get("/api/analysis/AAPL").json()
     wacc = body["wacc"]
 
-    # Ke = 0.05 + 1.0 * 0.05, Kd after tax = 0.06 * 0.75
+    # Ke = 0.05 + 1.0 * 0.05, Kd after tax = (0.05 + 0.018) * 0.75
     assert wacc["cost_of_equity"] == pytest.approx(0.10)
-    assert wacc["after_tax_cost_of_debt"] == pytest.approx(0.045)
+    assert wacc["after_tax_cost_of_debt"] == pytest.approx(0.068 * 0.75)
     # D = 1000, E = 4000
     assert wacc["debt_weight"] == pytest.approx(0.20)
     assert wacc["equity_weight"] == pytest.approx(0.80)
-    assert wacc["wacc"] == pytest.approx(0.8 * 0.10 + 0.2 * 0.045)
+    assert wacc["wacc"] == pytest.approx(0.8 * 0.10 + 0.2 * 0.068 * 0.75)
 
 
 def test_growth_is_capped_at_the_ceiling_and_stays_below_the_wacc(client):
@@ -461,7 +472,9 @@ def test_the_sensitivity_grid_is_centred_on_the_base_case(client):
 
     body = test_client.get("/api/analysis/AAPL/sensitivity").json()
 
-    assert body["base"]["wacc"] == pytest.approx(0.089)
+    # Ke = 0.05 + 1.0 * 0.05, Kd after tax = (0.05 + 0.018) * 0.75,
+    # weights 0.8 and 0.2.
+    assert body["base"]["wacc"] == pytest.approx(0.8 * 0.10 + 0.2 * 0.068 * 0.75)
     assert body["wacc_axis"][body["base_column"]] == pytest.approx(body["base"]["wacc"])
     assert body["g_axis"][body["base_row"]] == pytest.approx(body["base"]["g"])
 
@@ -469,7 +482,11 @@ def test_the_sensitivity_grid_is_centred_on_the_base_case(client):
 def test_the_sensitivity_grid_marks_a_cell_that_cannot_be_computed(client):
     test_client, _ = client
 
-    body = test_client.get("/api/analysis/AAPL/sensitivity").json()
+    # A wide enough grid has cells where the growth rate is not below the
+    # WACC, and those have no number.
+    body = test_client.get(
+        "/api/analysis/AAPL/sensitivity", params={"span": "0.05"}
+    ).json()
 
     invalid = [
         cell
@@ -847,3 +864,97 @@ def test_the_policy_is_reported_in_every_answer(client):
     assert body["policy"]["max_wacc_spread"] == 0.03
     assert body["policy"]["projection_years"] == 5
     assert body["policy"]["normalization_years"] == 3
+
+
+# ------------------------------------------------------------------ the credit
+
+
+def test_the_cost_of_debt_used_is_the_risk_free_rate_plus_the_spread(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    # The risk-free rate of the sample is 5% and the spread of its rating
+    # is 1.8%: the debt trades at 6.8%, not at the 4% coupon it was signed
+    # at.
+    assert body["inputs"]["pretax_cost_of_debt"] == pytest.approx(0.05 + 0.018)
+    assert body["inputs"]["cost_of_debt_source"] == "market_synthetic_rating"
+    assert body["inputs"]["synthetic_rating"] == "A"
+    assert body["inputs"]["interest_coverage"] == 5.0
+
+
+def test_a_risk_free_rate_set_by_hand_moves_the_cost_of_debt(client):
+    test_client, _ = client
+
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides", json={"risk_free_rate": 0.06}
+    )
+
+    body = response.json()
+    assert body["inputs"]["pretax_cost_of_debt"] == pytest.approx(0.06 + 0.018)
+
+
+def test_a_cost_of_debt_set_by_hand_wins_over_the_market_estimate(client):
+    test_client, _ = client
+
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides", json={"pretax_cost_of_debt": 0.05}
+    )
+
+    body = response.json()
+    assert body["inputs"]["pretax_cost_of_debt"] == 0.05
+    assert any("set by hand" in warning for warning in body["warnings"])
+
+
+def test_the_coupon_and_the_market_yield_that_differ_are_reported(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    # The coupon of the sample is 4% and its yield at market is 6.8%.
+    assert body["inputs"]["trailing_cost_of_debt_coupon"] == 0.04
+    assert any("issued when the rates were lower" in warning for warning in body["warnings"])
+
+
+def test_the_inputs_report_the_credit_of_the_company(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+    inputs = body["inputs"]
+
+    assert inputs["synthetic_rating"] == "A"
+    assert inputs["credit_spread"] == 0.018
+    assert inputs["interest_coverage"] == 5.0
+    assert inputs["ebit_ttm"] == 500.0
+    assert inputs["interest_expense_ttm"] == 100.0
+    assert body["is_financial_company"] is False
+
+
+def test_a_bank_is_asked_for_its_cost_of_debt_and_the_answer_says_so(tmp_path):
+    bank = SAMPLE.model_copy(
+        update={
+            "name": "Bank of Testing",
+            "sector": "Financial Services",
+            "industry": "Banks - Diversified",
+            "is_financial_company": True,
+            "credit_spread": None,
+            "synthetic_rating": None,
+            "interest_coverage": None,
+            "pretax_cost_of_debt": None,
+            "trailing_cost_of_debt_coupon": None,
+            "field_sources": {
+                **SAMPLE.field_sources,
+                "pretax_cost_of_debt": "not_applicable_financial",
+            },
+        }
+    )
+    test_client, _ = build_client(tmp_path, fundamentals=bank)
+
+    response = test_client.get("/api/analysis/AAPL")
+
+    assert response.status_code == 200
+    body = response.json()
+    # The cost of the debt of a bank is asked to the analyst model, as it
+    # is asked for any other input that cannot be read.
+    assert body["inputs"]["cost_of_debt_source"] == "not_applicable_financial"
+    assert any("deposits" in warning for warning in body["warnings"])
