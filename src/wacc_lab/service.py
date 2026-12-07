@@ -58,6 +58,15 @@ DEFAULT_ANALYST_FAILURE_TTL_SECONDS = 600.0
 
 LOGGER = logging.getLogger("wacc_lab.service")
 
+# What a Yahoo Finance symbol looks like. A symbol that the model invents
+# that does not look like one is not even tried.
+TICKER_PATTERN = re.compile(r"^[A-Z0-9.\-^]{1,15}$")
+
+# How long the multiples of the comparable companies are kept. The market
+# moves, and a comparison of a day old is still a comparison, but not of a
+# week.
+PEERS_TTL_SECONDS = 3600.0
+
 
 class OverridesSavedError(RuntimeError):
     """The overrides were saved, but the analysis could not be computed."""
@@ -97,7 +106,7 @@ class AnalysisService:
         # and kept: the comparables do not change between two requests, and
         # the review only changes when the numbers it reads change.
         self._peers_cache: dict[str, tuple[list[PeerSuggestion], str]] = {}
-        self._peers_multiples_cache: dict[str, list[PeerMultiples]] = {}
+        self._peers_multiples_cache: dict[str, tuple[float, list[PeerMultiples]]] = {}
         self._review_cache: dict[tuple[str, str, str], list[ReviewNoteModel]] = {}
         self._cache_guard = threading.Lock()
 
@@ -187,10 +196,12 @@ class AnalysisService:
 
         target = self._company_figures(symbol, fundamentals)
         with self._cache_guard:
-            cached_peers = self._peers_multiples_cache.get(symbol)
-        if cached_peers is not None:
-            peers = cached_peers
-        else:
+            cached = self._peers_multiples_cache.get(symbol)
+            if cached is not None and time.monotonic() - cached[0] < PEERS_TTL_SECONDS:
+                peers = cached[1]
+            else:
+                peers = None
+        if peers is None:
             # The comparables are read at the same time: six requests that
             # wait for each other take three times longer.
             with ThreadPoolExecutor(max_workers=4) as pool:
@@ -204,7 +215,7 @@ class AnalysisService:
                 )
             peers = [peer for peer in fetched if peer is not None]
             with self._cache_guard:
-                self._peers_multiples_cache[symbol] = peers
+                self._peers_multiples_cache[symbol] = (time.monotonic(), peers)
 
         result = compute_multiples(target, peers, peer_source=source)
         return MultiplesResultModel(
@@ -230,6 +241,10 @@ class AnalysisService:
     @staticmethod
     def _peer_multiples(suggestion, figures_of):
         """The multiples of one comparable company, or nothing."""
+        if not TICKER_PATTERN.match(suggestion.ticker.strip().upper()):
+            # A symbol the model invented that does not look like one is
+            # not even tried.
+            return None
         try:
             figures = figures_of(suggestion.ticker)
         except ProviderError:
