@@ -304,3 +304,40 @@ def test_the_terminal_value_share_is_zero_when_the_enterprise_value_is_negative(
 
     assert result.enterprise_value < 0
     assert result.terminal_value_share == pytest.approx(0.0)
+
+
+def test_the_valuation_rejects_a_discount_rate_that_is_not_positive():
+    # A negative beta is enough to produce a discount rate that is not
+    # positive, and a discount rate that is not positive discounts nothing.
+    with pytest.raises(ValueError):
+        compute_valuation(
+            ValuationInputs(
+                base_fcf=100.0,
+                growth_rate=-0.01,
+                wacc=0.0,
+                shares_outstanding=10.0,
+            )
+        )
+
+
+def test_the_growth_says_when_no_rate_keeps_the_minimum_spread():
+    # With a discount rate of 2% and a minimum spread of 3% there is no
+    # growth rate that keeps both. The result has to say so instead of
+    # pretending the rule was kept.
+    growth, reasons, warnings = apply_growth_caps(
+        0.5, wacc=0.02, ceiling=None, max_wacc_spread=0.03
+    )
+
+    assert growth == 0.0
+    assert any("keeps the 3.0% spread" in reason for reason in reasons)
+    assert any("terminal value" in warning for warning in warnings)
+
+
+def test_the_growth_keeps_the_minimum_spread_when_it_can():
+    growth, reasons, warnings = apply_growth_caps(
+        0.5, wacc=0.10, ceiling=None, max_wacc_spread=0.03
+    )
+
+    assert growth == 0.07
+    assert not any("keeps the" in reason for reason in reasons)
+    assert not any("spread" in warning for warning in warnings)

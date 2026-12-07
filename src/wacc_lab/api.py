@@ -86,6 +86,8 @@ def build_service(settings: Settings | None = None) -> AnalysisService:
         news_provider=YahooNewsProvider(),
         news_ttl_hours=settings.news_ttl_hours,
         news_limit=settings.news_limit,
+        growth_ceiling=settings.growth_ceiling,
+        max_wacc_spread=settings.max_wacc_spread,
     )
 
 

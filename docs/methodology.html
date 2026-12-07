@@ -144,7 +144,15 @@
     <p>
       A manual growth rate is not subject to the ceiling — you are allowed to
       believe something else — but it still obeys the minimum spread, and the
-      interface says that it was capped.
+      interface says that it was capped. A manual rate that contradicts the
+      one the fundamentals imply is reported as well.
+    </p>
+
+    <p>
+      The two numbers are policy, and they are configurable:
+      <code>WACC_LAB_GROWTH_CEILING</code> and <code>WACC_LAB_MAX_WACC_SPREAD</code>
+      change them for the whole application, and every answer reports the ones
+      that were applied, so the reader knows which policy produced the number.
     </p>
 
     <div class="note info">

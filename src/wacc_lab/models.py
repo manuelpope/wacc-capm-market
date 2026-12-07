@@ -18,6 +18,17 @@ class Fundamentals(BaseModel):
     name: str
     sector: str | None = None
     currency: str | None = None
+    # The currency of the accounts. It is not always the currency of the
+    # quote: an American depository receipt of a European company is
+    # quoted in dollars and its accounts are in euros.
+    financial_currency: str | None = None
+    # How many units of the quote currency one unit of the accounts is
+    # worth. It is empty when the two currencies are the same, and also
+    # when no rate could be found.
+    fx_rate: float | None = None
+    # The accounts are in another currency and could not be converted, so
+    # the figures of the company and the price are not comparable.
+    currency_mismatch: bool = False
     provider: str = "yahoo"
 
     price: float | None = None
@@ -69,6 +80,10 @@ class Overrides(BaseModel):
     growth_rate: float | None = Field(default=None, ge=-0.5, le=0.5)
     base_fcf: float | None = Field(default=None, ge=-1e15, le=1e15)
     projection_years: int | None = Field(default=None, ge=1, le=20)
+    # The rules that govern the growth rate. They are usually left alone:
+    # they are the policy of the tool, not a number of the company.
+    growth_ceiling: float | None = Field(default=None, ge=0.0, le=0.5)
+    max_wacc_spread: float | None = Field(default=None, ge=0.0, le=0.5)
 
     @field_validator("*", mode="after")
     @classmethod
@@ -154,6 +169,10 @@ class GrowthBreakdown(BaseModel):
     capped: bool
     reason: str | None = None
     manual: bool = False
+    # The rules that were applied, so that the answer says which policy
+    # produced it.
+    ceiling: float | None = None
+    min_spread: float | None = None
 
 
 class ValuationBreakdown(BaseModel):
@@ -190,7 +209,7 @@ class AnalysisResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _no_number_is_not_finite(self) -> "AnalysisResult":
+    def _no_number_is_not_finite(self) -> AnalysisResult:
         """Leave out the numbers that JSON cannot carry, and say so.
 
         An infinity in the answer used to come back as a null with no
@@ -235,7 +254,7 @@ class SensitivityGridModel(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _no_number_is_not_finite(self) -> "SensitivityGridModel":
+    def _no_number_is_not_finite(self) -> SensitivityGridModel:
         """Leave out the numbers that JSON cannot carry, and say so."""
         _value, changed = _replace_non_finite(self)
         if changed:

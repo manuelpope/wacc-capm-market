@@ -40,6 +40,11 @@ class ValuationResult:
 
 
 def compute_valuation(inputs: ValuationInputs) -> ValuationResult:
+    if inputs.wacc <= 0:
+        # A discount rate that is not positive does not discount anything: it
+        # is the arithmetic of a number that is not a valuation. A negative
+        # beta is enough to produce one.
+        raise ValueError("the discount rate must be positive")
     if inputs.wacc <= inputs.growth_rate:
         raise ValueError(
             "the growth rate must stay below the WACC, otherwise the terminal value diverges"

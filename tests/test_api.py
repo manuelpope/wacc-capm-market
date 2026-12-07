@@ -83,8 +83,8 @@ class FakeProvider:
         )
 
 
-def build_client(tmp_path, ttl_hours: float = 24.0):
-    provider = FakeProvider(SAMPLE)
+def build_client(tmp_path, ttl_hours: float = 24.0, fundamentals=None):
+    provider = FakeProvider(fundamentals or SAMPLE)
     store = Store(tmp_path / "test.db")
     service = AnalysisService(store=store, provider=provider, ttl_hours=ttl_hours)
     app = create_app(service)
@@ -750,3 +750,87 @@ def test_the_health_endpoint_answers_while_the_analysis_is_stuck(tmp_path):
     assert elapsed < 1.0
     for request in slow:
         request.result()
+
+
+# ------------------------------------------------------------- the currency
+
+
+def test_the_value_per_share_is_not_reported_when_the_currencies_do_not_match(
+    tmp_path,
+):
+    # The accounts of the company are in one currency and its quote in
+    # another, and no rate was found: a cash flow per share would be a
+    # number in one currency divided by a price in another.
+    mismatch = SAMPLE.model_copy(
+        update={
+            "currency": "USD",
+            "financial_currency": "EUR",
+            "currency_mismatch": True,
+        }
+    )
+    test_client, _ = build_client(tmp_path, fundamentals=mismatch)
+
+    response = test_client.get("/api/analysis/AAPL")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["valuation"]["value_per_share"] is None
+    assert body["valuation"]["upside_pct"] is None
+    assert any("exchange rate" in warning for warning in body["warnings"])
+
+
+def test_the_value_per_share_is_reported_when_the_currencies_match(tmp_path):
+    test_client, _ = build_client(tmp_path)
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    assert body["valuation"]["value_per_share"] is not None
+
+
+# ------------------------------------------------------- the rules of g
+
+
+def test_the_rules_of_the_growth_are_reported(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    assert body["growth"]["ceiling"] == 0.05
+    assert body["growth"]["min_spread"] == 0.03
+
+
+def test_the_rules_of_the_growth_can_be_overridden(client):
+    test_client, _ = client
+
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides",
+        json={"growth_ceiling": 0.02, "max_wacc_spread": 0.05},
+    )
+
+    body = response.json()
+    assert body["growth"]["ceiling"] == 0.02
+    assert body["growth"]["min_spread"] == 0.05
+
+
+def test_a_manual_growth_rate_that_contradicts_the_fundamentals_is_reported(client):
+    test_client, _ = client
+
+    # The sample earns 20% on the equity and keeps half of it, so the
+    # fundamentals imply a growth of 10%.
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides", json={"growth_rate": 0.25}
+    )
+
+    body = response.json()
+    assert any("fundamentals imply" in warning for warning in body["warnings"])
+
+
+def test_a_manual_growth_rate_that_agrees_with_the_fundamentals_is_quiet(client):
+    test_client, _ = client
+
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides", json={"growth_rate": 0.10}
+    )
+
+    body = response.json()
+    assert not any("fundamentals imply" in warning for warning in body["warnings"])

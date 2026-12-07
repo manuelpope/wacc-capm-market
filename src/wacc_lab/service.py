@@ -8,7 +8,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .db import Store, utcnow_iso
-from .engine.growth import GrowthInputs, apply_growth_caps, compute_growth
+from .engine.growth import (
+    DEFAULT_GROWTH_CEILING,
+    DEFAULT_MAX_WACC_SPREAD,
+    GrowthInputs,
+    apply_growth_caps,
+    compute_growth,
+)
 from .engine.sensitivity import DEFAULT_SPAN, DEFAULT_STEP, compute_sensitivity
 from .engine.valuation import ValuationInputs, compute_valuation
 from .engine.wacc import DEFAULT_EQUITY_RISK_PREMIUM, WaccInputs, compute_wacc
@@ -51,6 +57,8 @@ class AnalysisService:
         news_ttl_hours: float = 6.0,
         news_limit: int = 8,
         analyst_failure_ttl_seconds: float = DEFAULT_ANALYST_FAILURE_TTL_SECONDS,
+        growth_ceiling: float = DEFAULT_GROWTH_CEILING,
+        max_wacc_spread: float = DEFAULT_MAX_WACC_SPREAD,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -60,6 +68,8 @@ class AnalysisService:
         self.news_ttl_hours = news_ttl_hours
         self.news_limit = news_limit
         self.analyst_failure_ttl_seconds = analyst_failure_ttl_seconds
+        self.growth_ceiling = growth_ceiling
+        self.max_wacc_spread = max_wacc_spread
         # One lock per ticker: the requests that ask for the same company
         # wait for each other instead of downloading it and asking the model
         # several times at once.
@@ -479,19 +489,37 @@ class AnalysisService:
         debt_weight = debt / (debt + equity)
         return debt_weight, 1.0 - debt_weight
 
-    @staticmethod
     def _growth(
+        self,
         fundamentals: Fundamentals,
         overrides: Overrides,
         wacc: float,
         warnings: list[str],
     ) -> GrowthBreakdown:
+        ceiling = (
+            overrides.growth_ceiling
+            if overrides.growth_ceiling is not None
+            else self.growth_ceiling
+        )
+        min_spread = (
+            overrides.max_wacc_spread
+            if overrides.max_wacc_spread is not None
+            else self.max_wacc_spread
+        )
         if overrides.growth_rate is not None:
             manual = overrides.growth_rate
             growth, reasons, growth_warnings = apply_growth_caps(
-                manual, wacc=wacc, ceiling=None
+                manual, wacc=wacc, ceiling=None, max_wacc_spread=min_spread
             )
             warnings.extend(growth_warnings)
+            implied = self._implied_growth(fundamentals)
+            if implied is not None and abs(manual - implied) > 0.02:
+                warnings.append(
+                    f"the manual growth rate ({manual:.1%}) is far from the one the "
+                    f"fundamentals imply ({implied:.1%}, the product of the return on "
+                    "equity and the retention ratio): the reinvestment the terminal "
+                    "value assumes does not follow from this number"
+                )
             return GrowthBreakdown(
                 method="manual",
                 raw_growth=manual,
@@ -499,6 +527,8 @@ class AnalysisService:
                 capped=bool(reasons),
                 reason="; ".join(reasons) if reasons else None,
                 manual=True,
+                ceiling=None,
+                min_spread=min_spread,
             )
 
         result = compute_growth(
@@ -506,6 +536,8 @@ class AnalysisService:
                 roe=fundamentals.roe,
                 retention_ratio=fundamentals.retention_ratio,
                 wacc=wacc,
+                ceiling=ceiling,
+                max_wacc_spread=min_spread,
             )
         )
         warnings.extend(result.warnings)
@@ -516,7 +548,18 @@ class AnalysisService:
             capped=result.capped,
             reason=result.reason,
             manual=False,
+            ceiling=ceiling,
+            min_spread=min_spread,
         )
+
+    @staticmethod
+    def _implied_growth(fundamentals: Fundamentals) -> float | None:
+        """The growth the fundamentals imply, when they imply one."""
+        roe = fundamentals.roe
+        retention = fundamentals.retention_ratio
+        if roe is None or retention is None or roe <= 0:
+            return None
+        return roe * retention
 
     @staticmethod
     def _valuation(
@@ -588,6 +631,20 @@ class AnalysisService:
             return None
 
         warnings.extend(result.warnings)
+        value_per_share = result.value_per_share
+        upside_pct = result.upside_pct
+        if fundamentals.currency_mismatch:
+            # The accounts are in one currency and the price in another, and
+            # no rate could be found. The cash flow per share would be a
+            # number in one currency divided by a price in another, so it is
+            # not reported at all.
+            value_per_share = None
+            upside_pct = None
+            warnings.append(
+                f"the accounts of this company are in {fundamentals.financial_currency} "
+                f"and its quote is in {fundamentals.currency}, and no exchange rate was "
+                "found, so the value per share is not reported"
+            )
         return ValuationBreakdown(
             base_fcf=base_fcf,
             growth_rate=growth,
@@ -601,6 +658,6 @@ class AnalysisService:
             net_debt=fundamentals.net_debt,
             equity_value=result.equity_value,
             terminal_value_share=result.terminal_value_share,
-            value_per_share=result.value_per_share,
-            upside_pct=result.upside_pct,
+            value_per_share=value_per_share,
+            upside_pct=upside_pct,
         )

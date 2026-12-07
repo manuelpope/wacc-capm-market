@@ -14,6 +14,8 @@ Two data traps are handled explicitly:
 from __future__ import annotations
 
 import math
+import threading
+import time
 from datetime import datetime, timezone
 
 import pandas as pd
@@ -30,6 +32,42 @@ DEFAULT_RISK_FREE_RATE = 0.04
 DEFAULT_TAX_RATE = 0.21
 COST_OF_DEBT_SPREAD = 0.015
 DEFAULT_BETA = 1.0
+
+
+class TTLCache:
+    """A small cache for the numbers that are the same for every ticker.
+
+    The risk-free rate, the market and the exchange rates do not change
+    between two tickers of the same morning, and downloading them again for
+    every company is the slowest part of a fetch.
+    """
+
+    def __init__(self, ttl_seconds: float = 900.0) -> None:
+        self.ttl_seconds = ttl_seconds
+        self._values: dict[str, tuple[float, float]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: str) -> float | None:
+        with self._lock:
+            entry = self._values.get(key)
+            if entry is None:
+                return None
+            value, stored_at = entry
+            if time.monotonic() - stored_at > self.ttl_seconds:
+                self._values.pop(key, None)
+                return None
+            return value
+
+    def set(self, key: str, value: float) -> None:
+        with self._lock:
+            self._values[key] = (value, time.monotonic())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._values.clear()
+
+
+SHARED_NUMBERS = TTLCache()
 
 INCOME_ROWS = {
     "net_income": (
@@ -78,6 +116,13 @@ def _to_float(value: object) -> float | None:
     if math.isnan(number) or math.isinf(number):
         return None
     return number
+
+
+def _scaled(value: float | None, rate: float) -> float | None:
+    """A figure converted into another currency."""
+    if value is None:
+        return None
+    return value * rate
 
 
 def _row_series(df: pd.DataFrame | None, names: tuple[str, ...]) -> pd.Series | None:
@@ -221,7 +266,10 @@ class YahooProvider:
             )
             capex = _recent_sum(_row_series(q_cashflow, CASHFLOW_ROWS["capex"]))
             if operating_cf is not None and capex is not None:
-                fcf_ttm = operating_cf + capex
+                # Yahoo reports the capital expenditure as a negative number,
+                # but the sign of a figure that arrives from a third party
+                # is not a promise. The magnitude is what is subtracted.
+                fcf_ttm = operating_cf - abs(capex)
                 fcf_source = "yahoo_ocf_capex"
 
         # The annual free cash flow series, oldest first, is what the
@@ -262,9 +310,10 @@ class YahooProvider:
             warnings.append(rf_warning)
 
         beta, beta_source = self._beta(symbol, info)
-        if beta_source == "default":
+        if beta_source == "unavailable":
             warnings.append(
-                "[beta] beta is unavailable for this ticker, 1.0 was used as a neutral assumption"
+                "[beta] Yahoo Finance does not publish a beta for this ticker and none "
+                "could be computed, 1.0 was used as a neutral assumption"
             )
 
         tax_rate, tax_source = self._tax_rate(tax_ttm, pretax_ttm, info, warnings)
@@ -286,11 +335,48 @@ class YahooProvider:
 
         net_debt = (total_debt or 0.0) - (cash or 0.0)
 
+        # The accounts of a company are not always in the currency of its
+        # quote: an American depository receipt of a European company is
+        # quoted in dollars and its accounts are in euros. Comparing the
+        # cash flow of one with the price of the other gives a number that
+        # looks fine and means nothing.
+        quote_currency = info.get("currency")
+        financial_currency = info.get("financialCurrency")
+        fx_rate: float | None = None
+        currency_mismatch = False
+        if financial_currency and quote_currency and financial_currency != quote_currency:
+            fx_rate = self._fx_rate(financial_currency, quote_currency)
+            if fx_rate is None:
+                currency_mismatch = True
+                warnings.append(
+                    f"[currency] the accounts of this company are in {financial_currency} "
+                    f"and its quote is in {quote_currency}, and no exchange rate was "
+                    "found: the cash flow and the debt are not comparable with the price"
+                )
+            else:
+                warnings.append(
+                    f"[currency] the accounts of this company are in {financial_currency} "
+                    f"and its quote is in {quote_currency}: the figures were converted at "
+                    f"{fx_rate:.4f}"
+                )
+                total_debt = _scaled(total_debt, fx_rate)
+                cash = _scaled(cash, fx_rate)
+                equity_latest = _scaled(equity_latest, fx_rate)
+                equity_previous = _scaled(equity_previous, fx_rate)
+                fcf_ttm = _scaled(fcf_ttm, fx_rate)
+                fcf_normalized = _scaled(fcf_normalized, fx_rate)
+                net_income_ttm = _scaled(net_income_ttm, fx_rate)
+                revenue_ttm = _scaled(revenue_ttm, fx_rate)
+                net_debt = (total_debt or 0.0) - (cash or 0.0)
+
         return Fundamentals(
             ticker=symbol,
             name=str(info.get("shortName") or info.get("longName") or symbol),
             sector=info.get("sector"),
-            currency=info.get("currency"),
+            currency=quote_currency,
+            financial_currency=financial_currency,
+            fx_rate=fx_rate,
+            currency_mismatch=currency_mismatch,
             provider=self.provider_name,
             price=price,
             market_cap=market_cap,
@@ -327,6 +413,35 @@ class YahooProvider:
 
     # ------------------------------------------------------------------ parts
     @staticmethod
+    def _fx_rate(source: str, target: str) -> float | None:
+        """How many units of the target one unit of the source is worth.
+
+        Yahoo quotes a currency pair the way a pair of instruments is
+        quoted: EURUSD=X is the number of dollars of one euro.
+        """
+        if source == target:
+            return 1.0
+        key = f"{source}{target}"
+        cached = SHARED_NUMBERS.get(f"fx:{key}")
+        if cached is not None:
+            return cached
+        try:
+            history = yf.Ticker(f"{key}=X").history(period="5d")
+            close = history["Close"].dropna()
+        except Exception:
+            return None
+        if close is None or close.empty:
+            return None
+        try:
+            rate = float(close.iloc[-1])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not math.isfinite(rate) or rate <= 0:
+            return None
+        SHARED_NUMBERS.set(f"fx:{key}", rate)
+        return rate
+
+    @staticmethod
     def _has_price_history(handle: "yf.Ticker") -> bool:
         try:
             history = handle.history(period="5d")
@@ -336,6 +451,11 @@ class YahooProvider:
 
     @staticmethod
     def _risk_free_rate() -> tuple[float | None, str | None]:
+        # The yield is the same for every company of the morning, so it is
+        # read once and kept for a while.
+        cached = SHARED_NUMBERS.get("risk_free_rate")
+        if cached is not None:
+            return cached, None
         try:
             history = yf.Ticker(RISK_FREE_TICKER).history(period="5d")
             close = history["Close"].dropna()
@@ -352,6 +472,7 @@ class YahooProvider:
                 None,
                 "[risk_free_rate] the 10-year Treasury yield is out of range, 4.0% was used",
             )
+        SHARED_NUMBERS.set("risk_free_rate", rate)
         return rate, None
 
     @staticmethod
@@ -359,6 +480,9 @@ class YahooProvider:
         reported = _to_float(info.get("beta"))
         if reported is not None and reported > 0:
             return reported, "yahoo"
+        cached = SHARED_NUMBERS.get(f"beta:{symbol}")
+        if cached is not None:
+            return cached, "computed_vs_^GSPC"
         try:
             frame = yf.download(
                 [symbol, MARKET_TICKER],
@@ -368,30 +492,31 @@ class YahooProvider:
                 auto_adjust=True,
             )
         except Exception:
-            return DEFAULT_BETA, "default"
+            return DEFAULT_BETA, "unavailable"
         if frame is None or frame.empty:
-            return DEFAULT_BETA, "default"
+            return DEFAULT_BETA, "unavailable"
         try:
             closes = frame["Close"].dropna()
             returns = closes.pct_change().dropna()
             if not isinstance(returns, pd.DataFrame) or returns.shape[1] < 2:
-                return DEFAULT_BETA, "default"
+                return DEFAULT_BETA, "unavailable"
             columns = list(returns.columns)
             # Both series are picked by name: the order of the columns of a
             # multi-ticker download is not guaranteed, and a beta against the
             # wrong column is worse than no beta at all.
             if symbol not in columns or MARKET_TICKER not in columns:
-                return DEFAULT_BETA, "default"
+                return DEFAULT_BETA, "unavailable"
             market = returns[MARKET_TICKER]
             asset = returns[symbol]
             variance = float(market.var())
             if variance <= 0:
-                return DEFAULT_BETA, "default"
+                return DEFAULT_BETA, "unavailable"
             beta = float(asset.cov(market) / variance)
         except Exception:
-            return DEFAULT_BETA, "default"
+            return DEFAULT_BETA, "unavailable"
         if not math.isfinite(beta) or beta <= 0:
-            return DEFAULT_BETA, "default"
+            return DEFAULT_BETA, "unavailable"
+        SHARED_NUMBERS.set(f"beta:{symbol}", beta)
         return beta, "computed_vs_^GSPC"
 
     @staticmethod
