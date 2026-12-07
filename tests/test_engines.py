@@ -11,6 +11,12 @@ from wacc_lab.engine.credit import (
     synthetic_rating,
 )
 from wacc_lab.engine.growth import GrowthInputs, apply_growth_caps, compute_growth
+from wacc_lab.engine.multiples import (
+    CompanyFigures,
+    PeerMultiples,
+    compute_multiples,
+    multiples_of,
+)
 from wacc_lab.engine.valuation import ValuationInputs, compute_valuation
 from wacc_lab.engine.wacc import WaccInputs, compute_wacc
 from wacc_lab.policy import (
@@ -18,7 +24,6 @@ from wacc_lab.policy import (
     WORST_RATING,
     WORST_RATING_SPREAD,
 )
-
 
 # --------------------------------------------------------------------------- WACC
 
@@ -423,3 +428,76 @@ def test_a_bank_is_recognised_as_a_financial_company():
     assert not is_financial_company(
         "Technology", "Consumer Electronics", ("Financial Services",), ("Banks",)
     )
+
+
+# ------------------------------------------------------------- the multiples
+
+
+def _figures(ticker: str, **overrides) -> CompanyFigures:
+    values = {
+        "market_cap": 1000.0,
+        "total_debt": 200.0,
+        "cash": 50.0,
+        "ebitda": 100.0,
+        "revenue": 500.0,
+        "net_income": 60.0,
+        "book_equity": 400.0,
+        "shares": 10.0,
+    }
+    values.update(overrides)
+    return CompanyFigures(ticker=ticker, **values)
+
+
+def test_the_multiples_are_computed_from_the_figures():
+    multiples = multiples_of(_figures("TEST"))
+
+    # The enterprise value is the market cap plus the debt less the cash.
+    assert multiples["ev_ebitda"] == pytest.approx(1150.0 / 100.0)
+    assert multiples["pe"] == pytest.approx(1000.0 / 60.0)
+    assert multiples["ev_sales"] == pytest.approx(1150.0 / 500.0)
+    assert multiples["price_to_book"] == pytest.approx(1000.0 / 400.0)
+
+
+def test_a_company_with_no_earnings_has_no_multiple():
+    multiples = multiples_of(_figures("TEST", net_income=0.0, ebitda=None))
+
+    assert multiples["pe"] is None
+    assert multiples["ev_ebitda"] is None
+
+
+def test_the_value_by_multiples_applies_the_median_to_the_company():
+    peers = [
+        PeerMultiples(ticker="AAA", ev_ebitda=10.0, pe=20.0),
+        PeerMultiples(ticker="BBB", ev_ebitda=20.0, pe=30.0),
+        PeerMultiples(ticker="CCC", ev_ebitda=30.0, pe=40.0),
+    ]
+
+    result = compute_multiples(_figures("TEST"), peers)
+
+    assert result.median_multiples["ev_ebitda"] == pytest.approx(20.0)
+    assert result.median_multiples["pe"] == pytest.approx(30.0)
+    # The median of the earnings of the company is 60, and the P/E is 30.
+    assert result.implied_by["pe"] == pytest.approx(30.0 * 60.0 / 10.0)
+    # The enterprise value is 20 times the EBITDA, less the net debt.
+    assert result.implied_by["ev_ebitda"] == pytest.approx(
+        (20.0 * 100.0 - 150.0) / 10.0
+    )
+    assert result.implied_value_per_share is not None
+
+
+def test_a_grid_without_comparables_says_so():
+    result = compute_multiples(_figures("TEST"), [])
+
+    assert result.implied_value_per_share is None
+    assert any("no comparable" in warning for warning in result.warnings)
+
+
+def test_comparables_that_do_not_agree_are_reported():
+    peers = [
+        PeerMultiples(ticker="AAA", pe=10.0),
+        PeerMultiples(ticker="BBB", pe=100.0),
+    ]
+
+    result = compute_multiples(_figures("TEST"), peers)
+
+    assert any("do not agree" in warning for warning in result.warnings)

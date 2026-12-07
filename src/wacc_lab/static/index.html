@@ -146,6 +146,31 @@
         <div id="sensitivity-legend" class="legend"></div>
       </section>
 
+      <section class="card multiples-card">
+        <h2>Value by multiples <span class="hint">what the comparable companies are priced at</span></h2>
+        <table class="kv">
+          <tbody>
+            <tr><th>Value per share (DCF)</th><td id="mult-dcf">—</td></tr>
+            <tr><th>Value per share (multiples)</th><td id="mult-implied">—</td></tr>
+            <tr><th>Comparable companies</th><td id="mult-count">—</td></tr>
+          </tbody>
+        </table>
+        <div class="table-wrap">
+          <table class="peers">
+            <thead>
+              <tr><th>Company</th><th>EV/EBITDA</th><th>P/E</th><th>EV/Sales</th><th>P/B</th><th>Why</th></tr>
+            </thead>
+            <tbody id="peers-body"></tbody>
+          </table>
+        </div>
+        <ul id="multiples-warnings" class="warnings"></ul>
+      </section>
+
+      <section class="card review-card">
+        <h2>What the model finds <span class="hint">the numbers that do not hold together</span></h2>
+        <ul id="review" class="review"></ul>
+      </section>
+
       <section class="card news-card">
         <h2>Recent news <span class="hint">the headlines the analyst model reads</span></h2>
         <ul id="news" class="news"></ul>

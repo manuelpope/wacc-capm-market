@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import inspect
+import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -47,7 +48,7 @@ SAMPLE = Fundamentals(
     fcf_ttm=500.0,
     net_income_ttm=200.0,
     revenue_ttm=2000.0,
-    fetched_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+    fetched_at=datetime.now(UTC).isoformat(timespec="microseconds"),
     field_sources={
         "pretax_cost_of_debt": "market_synthetic_rating",
         "trailing_cost_of_debt_coupon": "yahoo",
@@ -79,6 +80,7 @@ class FakeProvider:
     def __init__(self, fundamentals: Fundamentals) -> None:
         self.fundamentals = fundamentals
         self.calls: list[str] = []
+        self.figure_calls: list[str] = []
 
     def fetch(self, ticker: str, use_llm: bool = True) -> Fundamentals:
         self.calls.append(ticker)
@@ -89,8 +91,26 @@ class FakeProvider:
         return self.fundamentals.model_copy(
             update={
                 "ticker": ticker.upper(),
-                "fetched_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+                "fetched_at": datetime.now(UTC).isoformat(timespec="microseconds"),
             }
+        )
+
+    def figures(self, ticker: str):
+        """The figures of a comparable company, as the provider reads them."""
+        from wacc_lab.engine.multiples import CompanyFigures
+
+        self.figure_calls.append(ticker)
+        return CompanyFigures(
+            ticker=ticker.upper(),
+            name=f"{ticker.upper()} Inc.",
+            market_cap=1000.0,
+            total_debt=200.0,
+            cash=50.0,
+            ebitda=100.0,
+            revenue=500.0,
+            net_income=60.0,
+            book_equity=400.0,
+            shares=10.0,
         )
 
 
@@ -388,6 +408,15 @@ def build_client_with_a_counted_analyst(
     return TestClient(create_app(service)), llm
 
 
+def estimate_calls(llm) -> list[str]:
+    """The calls that ask the model for an input, and nothing else.
+
+    The model is also asked for the comparable companies and for the review
+    of the answer, and those are other calls.
+    """
+    return [prompt for prompt in llm.calls if "Estimate the missing inputs" in prompt]
+
+
 def test_the_model_is_not_asked_again_when_it_declines_every_field(tmp_path):
     gap = SAMPLE.model_copy(
         update={
@@ -406,7 +435,7 @@ def test_the_model_is_not_asked_again_when_it_declines_every_field(tmp_path):
     # every request would pay its latency for nothing.
     assert first.json()["inputs"]["roe"] is None
     assert second.json()["inputs"]["roe"] is None
-    assert len(llm.calls) == 1
+    assert len(estimate_calls(llm)) == 1
 
 
 def test_a_failure_of_the_model_is_remembered_for_a_while(tmp_path):
@@ -427,7 +456,7 @@ def test_a_failure_of_the_model_is_remembered_for_a_while(tmp_path):
     # not kept forever. But asking again on every request means paying the
     # whole timeout of the model every time, so the failure is remembered
     # for a while first.
-    assert len(llm.calls) == 1
+    assert len(estimate_calls(llm)) == 1
 
 
 def test_the_model_is_asked_again_once_the_failure_is_old(tmp_path):
@@ -444,7 +473,7 @@ def test_the_model_is_asked_again_once_the_failure_is_old(tmp_path):
     test_client.get("/api/analysis/AAPL")
     test_client.get("/api/analysis/AAPL")
 
-    assert len(llm.calls) == 2
+    assert len(estimate_calls(llm)) == 2
 
 
 # ------------------------------------------------------------------ sensitivity
@@ -958,3 +987,117 @@ def test_a_bank_is_asked_for_its_cost_of_debt_and_the_answer_says_so(tmp_path):
     # is asked for any other input that cannot be read.
     assert body["inputs"]["cost_of_debt_source"] == "not_applicable_financial"
     assert any("deposits" in warning for warning in body["warnings"])
+
+
+# ---------------------------------------------- the comparable companies
+
+
+PEERS_ANSWER = json.dumps(
+    {
+        "peers": [
+            {"ticker": "MSFT", "reason": "the same business"},
+            {"ticker": "ORCL", "reason": "the same business"},
+        ]
+    }
+)
+
+REVIEW_ANSWER = json.dumps(
+    {
+        "issues": [
+            {
+                "severity": "high",
+                "issue": "the value per share is far from the price",
+                "about": "value per share",
+            },
+            {"severity": "low", "issue": "the terminal value carries the answer"},
+        ]
+    }
+)
+
+
+class ScriptedLLM:
+    """A model that answers according to what it is asked."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def complete(self, prompt: str, system: str | None = None) -> str:
+        self.calls.append(prompt)
+        if "closest comparables" in prompt:
+            return PEERS_ANSWER
+        if "do not hold together" in prompt:
+            return REVIEW_ANSWER
+        return '{"roe": null}'
+
+
+def build_client_with_a_reviewer(tmp_path):
+    """A client whose model proposes comparables and reviews the answer."""
+    provider = FakeProvider(SAMPLE)
+    store = Store(tmp_path / "test.db")
+    llm = ScriptedLLM()
+    analyst = AnalystExtractor(llm, model_label="the analyst model (test)")
+    service = AnalysisService(store=store, provider=provider, ttl_hours=24, analyst=analyst)
+    return TestClient(create_app(service)), llm, provider
+
+
+def test_the_model_proposes_the_comparable_companies(tmp_path):
+    test_client, _llm, provider = build_client_with_a_reviewer(tmp_path)
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    multiples = body["multiples"]
+    assert multiples is not None
+    assert multiples["peer_source"] == "analyst"
+    assert [peer["ticker"] for peer in multiples["peers"]] == ["MSFT", "ORCL"]
+    assert provider.figure_calls == ["MSFT", "ORCL"]
+
+
+def test_the_value_by_multiples_is_reported_next_to_the_dcf(tmp_path):
+    test_client, _llm, _provider = build_client_with_a_reviewer(tmp_path)
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    multiples = body["multiples"]
+    # The comparable companies are priced at 1000 of market cap over 60 of
+    # earnings, so their P/E is 16.67.
+    assert multiples["median_multiples"]["pe"] == pytest.approx(1000.0 / 60.0)
+    # The company earns 200 over a hundred shares, so the P/E says 33.33.
+    assert multiples["implied_by"]["pe"] == pytest.approx(
+        (1000.0 / 60.0) * 200.0 / 100.0
+    )
+    assert multiples["implied_value_per_share"] is not None
+
+
+def test_the_review_of_the_model_travels_with_the_answer(tmp_path):
+    test_client, _llm, _provider = build_client_with_a_reviewer(tmp_path)
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    review = body["review"]
+    assert len(review) == 2
+    assert review[0]["severity"] == "high"
+    assert "far from the price" in review[0]["issue"]
+    assert review[1]["severity"] == "low"
+
+
+def test_the_comparables_and_the_review_are_asked_only_once(tmp_path):
+    test_client, llm, _provider = build_client_with_a_reviewer(tmp_path)
+
+    test_client.get("/api/analysis/AAPL")
+    test_client.get("/api/analysis/AAPL")
+
+    # The industry does not change between two requests, and the review
+    # only changes when the numbers it reads change.
+    peer_calls = [p for p in llm.calls if "closest comparables" in p]
+    review_calls = [p for p in llm.calls if "do not hold together" in p]
+    assert len(peer_calls) == 1
+    assert len(review_calls) == 1
+
+
+def test_without_a_model_there_is_no_review_and_no_comparables(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    assert body["review"] == []
+    assert body["multiples"] is None

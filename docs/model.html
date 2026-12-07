@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>The model, and why it holds — WACC Lab</title>
+<link rel="stylesheet" href="assets/wiki.css" />
+</head>
+<body data-page="model">
+<header class="masthead">
+  <button class="menu" id="menu">Menu</button>
+  <a class="mark" href="index.html">WACC Lab <span>· documentation</span></a>
+  <span class="version" id="version">v1.0.0</span>
+</header>
+
+<div class="shell">
+  <nav class="sidebar" id="sidebar"></nav>
+
+  <main class="content">
+    <h1>The model, and why it holds</h1>
+    <p class="lead">
+      A number without a reason is a number you cannot use. This page explains
+      what the tool believes, why each part of the belief is defensible, and
+      where it stops being defensible. It is the honest version of the
+      methodology: the <a href="methodology.html">methodology</a> says what is
+      computed, this one says whether it means anything.
+    </p>
+
+    <h2>How it works</h2>
+    <p>
+      The tool answers a question with two independent methods and then asks
+      the analyst model to read the result and point at what does not hold
+      together. In order:
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Step</th><th>What it does</th><th>Where it can fail</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th>The facts</th>
+            <td>Pulls the quote and the quarterly statements from Yahoo
+            Finance: the price, the capital, the earnings, the cash flow.</td>
+            <td>Yahoo changes its shapes. A company that reports fewer than
+            four quarters gets a trailing figure that is not a year, and the
+            tool says so.</td>
+          </tr>
+          <tr>
+            <th>The cost of capital</th>
+            <td><code>Ke = Rf + β × ERP</code>, the cost of debt at market,
+            and the weights of the capital structure.</td>
+            <td>The premium of the market is a constant, and the beta is a
+            five year regression with nothing else in it.</td>
+          </tr>
+          <tr>
+            <th>The growth</th>
+            <td><code>g = ROE × retention</code>, the growth the company can
+            fund by itself, capped and kept away from the discount rate.</td>
+            <td>A return on equity inflated by buybacks is not a return on
+            equity. The ceiling catches most of the damage.</td>
+          </tr>
+          <tr>
+            <th>The valuation</th>
+            <td>The average of the last three fiscal years, grown for five
+            years at <code>g</code> and discounted at the WACC, with a Gordon
+            terminal value.</td>
+            <td>The terminal value carries most of the answer, and the answer
+            is only as good as the growth rate in the last year of the
+            projection.</td>
+          </tr>
+          <tr>
+            <th>The cross-check</th>
+            <td>The analyst model names the comparable companies; the tool
+            reads their data and applies their median multiples to this
+            company.</td>
+            <td>A comparable company is a judgement. The model makes that
+            judgement, and it can make a bad one.</td>
+          </tr>
+          <tr>
+            <th>The review</th>
+            <td>The model reads the numbers that were computed and points at
+            the ones that do not agree with each other.</td>
+            <td>It is advice, not a correction. It never changes a number.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Why it is valid</h2>
+
+    <h3>The cost of equity</h3>
+    <p>
+      The capital asset pricing model is a statement about a diversified
+      investor with a long horizon: the return of a stock is the risk free
+      rate plus the compensation for the risk it carries, and the risk it
+      carries is measured by its sensitivity to the market. That is a claim
+      about the long run, and it is the one the tool makes. It is not a
+      forecast of the next quarter, and it does not claim to be.
+    </p>
+
+    <h3>The cost of debt at market</h3>
+    <p>
+      The cost of capital of a company is the yield of its debt <em>today</em>,
+      not the coupon it signed at. A company that borrowed at 1% when the ten
+      year yield was 0.5% still pays that 1% coupon, but the market prices
+      that debt at the yield it would pay now. Using the coupon would put the
+      cost of the debt of many companies <em>below</em> the risk free rate,
+      which is impossible for debt issued today. The tool therefore reads the
+      interest coverage of the company, derives the rating it would get from
+      it, and adds the spread of that rating to the risk free rate. The
+      trailing coupon is reported next to the estimate, and the answer warns
+      when the two differ by more than a point: that gap is the trace of the
+      rate environment the debt was issued in.
+    </p>
+
+    <h3>The growth rate</h3>
+    <p>
+      A company grows by keeping a part of its profit and reinvesting it. If
+      it keeps a fraction <code>b</code> of a profit that is a return
+      <code>ROE</code> on its equity, the equity grows at <code>ROE × b</code>
+      without raising any capital. That identity is the reason the growth rate
+      is not a forecast here: it is what the balance sheet already says the
+      company can do. The caps that follow — a ceiling on the perpetual rate
+      and a minimum distance from the discount rate — are not finance, they
+      are the tool refusing to let a distorted input run away with the answer.
+    </p>
+
+    <h3>The base of the valuation</h3>
+    <p>
+      One fiscal year is a sample of one. The average of the last three is the
+      closest thing to "what this business earns" that the accounts contain,
+      and it is the number the projection grows. When the average and the
+      trailing twelve months differ by more than a quarter, the tool says
+      which way and by how much, and when the difference looks like a cycle
+      extreme it says that too.
+    </p>
+
+    <h3>The terminal value</h3>
+    <p>
+      A growing perpetuity is worth its last cash flow divided by the
+      difference between the growth and the discount rate, and that is the
+      value of everything after the explicit projection. It is the right
+      formula and it is also the most dangerous number in the model, because
+      the denominator is small: a spread of three points instead of five
+      nearly doubles the answer. The tool therefore keeps a minimum spread,
+      reports the share of the enterprise value that the terminal value
+      carries, and flags the answer when it is above eighty-five per cent.
+    </p>
+
+    <h3>Two methods are better than one</h3>
+    <p>
+      The discounted cash flow says what the model believes. The multiples say
+      what the market pays for companies that do the same thing. Neither is
+      the truth, and they fail in different ways: the cash flow fails when the
+      growth rate is wrong, and the multiples fail when the comparable
+      companies are not comparable. When they agree, the reader has more
+      confidence; when they do not, the reader has learned something worth
+      knowing. That is why the tool shows both, and why the analyst model is
+      asked to look at the two answers side by side.
+    </p>
+
+    <h2>The pros</h2>
+    <ul>
+      <li><strong>Every number has a provenance.</strong> Each input records
+      where it came from, and a value that the model estimated is labelled as
+      such in the interface.</li>
+      <li><strong>The rules are visible.</strong> The premium of the market,
+      the ceiling of the growth, the horizons and the spreads live in one
+      file, are configurable, and are reported in every answer.</li>
+      <li><strong>The caps are stated, not hidden.</strong> When a rule moves
+      the number, the answer says which rule and why.</li>
+      <li><strong>It says when it does not know.</strong> A missing input is
+      a warning, not a guess dressed up as a fact.</li>
+      <li><strong>It is a teaching model.</strong> The decomposition of the
+      WACC, the derivation of the growth rate and the sensitivity grid let a
+      reader see which assumption the answer leans on.</li>
+    </ul>
+
+    <h2>The cons</h2>
+    <ul>
+      <li><strong>It is not a full model.</strong> One stage, one growth rate,
+      one discount rate. There is no working capital schedule, no capex plan,
+      no debt schedule and no mid-year convention.</li>
+      <li><strong>The premium of the market is a constant.</strong> Five per
+      cent, always. It is the largest single assumption of the cost of equity
+      and it is not estimated from anything.</li>
+      <li><strong>The beta is raw.</strong> Five years of monthly returns
+      against the S&amp;P, with no Blume adjustment, no country risk, no size
+      premium and no idiosyncratic risk.</li>
+      <li><strong>The debt is carried at book value.</strong> The tool does
+      not know the maturity of the bonds, so it cannot price them, and the
+      weights mix a market value of equity with a book value of debt. The
+      answer says so.</li>
+      <li><strong>The spread is an average.</strong> The synthetic rating
+      gives the spread of a company of that credit, not the spread of the
+      bonds of this company.</li>
+      <li><strong>The terminal value carries most of the answer.</strong> The
+      tool reports the share, but it does not reduce it.</li>
+      <li><strong>The comparable companies are chosen by a model.</strong> The
+      industry judgement is not the tool's, and it is not always right.</li>
+      <li><strong>The valuation is not a forecast.</strong> It is what the
+      numbers imply under a set of assumptions that are written down. The
+      price is not what it says should happen.</li>
+    </ul>
+
+    <h2>What the analyst model may and may not do</h2>
+    <p>
+      The analyst model is the best effort and never a hard dependency. It
+      fills the inputs that Yahoo cannot supply, it names the comparable
+      companies and it reviews the answer. It never changes a number.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>It may</th><th>It may not</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Estimate an input that the provider could not read, inside a
+            plausible band for that field.</td>
+            <td>Overwrite a value that Yahoo computed.</td>
+          </tr>
+          <tr>
+            <td>Give a free cash flow <em>margin</em>, which the tool
+            multiplies by the revenue that Yahoo reported.</td>
+            <td>Invent a scale: the market cap, the revenue, the share count
+            and the price always come from Yahoo.</td>
+          </tr>
+          <tr>
+            <td>Name the comparable companies, with a reason for each.</td>
+            <td>Be handed a ticker that Yahoo does not know.</td>
+          </tr>
+          <tr>
+            <td>Point at the numbers of the answer that do not hold
+            together.</td>
+            <td>Change a number of the answer, or be right about it by
+            default.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      Every value the model provides is validated, labelled and carried with
+      a note, and a model that fails, times out or answers prose leaves the
+      company exactly as it was. The
+      <a href="analyst.html">analyst fallback</a> page has the details of
+      each field and of its band.
+    </p>
+
+    <div class="next-links">
+      <a href="methodology.html">Methodology</a>
+      <a href="analyst.html">The analyst fallback</a>
+      <a href="limits.html">What it cannot do</a>
+    </div>
+  </main>
+</div>
+
+<script src="assets/wiki.js"></script>
+</body>
+</html>

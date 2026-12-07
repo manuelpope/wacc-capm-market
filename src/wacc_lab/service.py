@@ -6,12 +6,21 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
+from .catalog import list_catalog
 from .db import Store, utcnow_iso
 from .engine.credit import market_cost_of_debt
 from .engine.growth import GrowthInputs, apply_growth_caps, compute_growth
+from .engine.multiples import (
+    MULTIPLE_LABELS,
+    CompanyFigures,
+    PeerMultiples,
+    compute_multiples,
+    multiples_of,
+)
 from .engine.sensitivity import DEFAULT_SPAN, DEFAULT_STEP, compute_sensitivity
 from .engine.valuation import ValuationInputs, compute_valuation
 from .engine.wacc import WaccInputs, compute_wacc
@@ -21,15 +30,23 @@ from .models import (
     CacheInfo,
     Fundamentals,
     GrowthBreakdown,
+    MultiplesResultModel,
     NewsItem,
     Overrides,
+    PeerMultiplesModel,
+    ReviewNoteModel,
     SensitivityCellModel,
     SensitivityGridModel,
     ValuationBreakdown,
     WaccBreakdown,
 )
 from .policy import COST_OF_DEBT_RULE_ID, Policy
-from .providers.analyst import AnalystEstimate, AnalystExtractor, missing_gaps
+from .providers.analyst import (
+    AnalystEstimate,
+    AnalystExtractor,
+    PeerSuggestion,
+    missing_gaps,
+)
 from .providers.base import FundamentalsProvider, ProviderError
 from .providers.news import NewsProvider
 
@@ -76,6 +93,13 @@ class AnalysisService:
         # several times at once.
         self._ticker_locks: dict[str, threading.Lock] = {}
         self._ticker_locks_guard = threading.Lock()
+        # The comparable companies and the review are asked to the model once
+        # and kept: the comparables do not change between two requests, and
+        # the review only changes when the numbers it reads change.
+        self._peers_cache: dict[str, tuple[list[PeerSuggestion], str]] = {}
+        self._peers_multiples_cache: dict[str, list[PeerMultiples]] = {}
+        self._review_cache: dict[tuple[str, str, str], list[ReviewNoteModel]] = {}
+        self._cache_guard = threading.Lock()
 
     # ------------------------------------------------------------- public API
     def analyze(
@@ -103,6 +127,27 @@ class AnalysisService:
             timings["compute_ms"] = (time.monotonic() - started) * 1000.0
             result.cache.computed_at = utcnow_iso()
             result.timings_ms = {key: round(value, 1) for key, value in timings.items()}
+
+            if use_llm and self.analyst is not None:
+                started = time.monotonic()
+                multiples = self._multiples_step(symbol, fundamentals)
+                result.multiples = multiples
+                timings["multiples_ms"] = (time.monotonic() - started) * 1000.0
+
+                started = time.monotonic()
+                result.review = self._review_step(
+                    symbol,
+                    fundamentals,
+                    result,
+                    news,
+                    self.store.get_overrides(symbol).model_dump_json()
+                    if self.store.get_overrides(symbol)
+                    else "",
+                )
+                timings["review_ms"] = (time.monotonic() - started) * 1000.0
+                result.timings_ms = {
+                    key: round(value, 1) for key, value in timings.items()
+                }
             LOGGER.info(
                 "%s analysed (%s) in %.0fms: %s",
                 symbol,
@@ -120,6 +165,274 @@ class AnalysisService:
                 lock = threading.Lock()
                 self._ticker_locks[symbol] = lock
             return lock
+
+    # ------------------------------------------------------------ comparables
+    def _multiples_step(
+        self, symbol: str, fundamentals: Fundamentals
+    ) -> MultiplesResultModel | None:
+        """The value of the company by the multiples of the ones like it.
+
+        The analyst model names the comparable companies, because it knows
+        the industry; the application reads their data and computes the
+        multiples, because it knows how to read it. When the model is not
+        there, the catalogue of the same sector is the fallback.
+        """
+        figures_of = getattr(self.provider, "figures", None)
+        if figures_of is None:
+            return None
+
+        suggestions, source = self._peer_suggestions(symbol, fundamentals)
+        if not suggestions:
+            return None
+
+        target = self._company_figures(symbol, fundamentals)
+        with self._cache_guard:
+            cached_peers = self._peers_multiples_cache.get(symbol)
+        if cached_peers is not None:
+            peers = cached_peers
+        else:
+            # The comparables are read at the same time: six requests that
+            # wait for each other take three times longer.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                fetched = list(
+                    pool.map(
+                        lambda suggestion: self._peer_multiples(
+                            suggestion, figures_of
+                        ),
+                        suggestions,
+                    )
+                )
+            peers = [peer for peer in fetched if peer is not None]
+            with self._cache_guard:
+                self._peers_multiples_cache[symbol] = peers
+
+        result = compute_multiples(target, peers, peer_source=source)
+        return MultiplesResultModel(
+            peers=[
+                PeerMultiplesModel(
+                    ticker=peer.ticker,
+                    name=peer.name,
+                    reason=peer.reason,
+                    ev_ebitda=peer.ev_ebitda,
+                    pe=peer.pe,
+                    ev_sales=peer.ev_sales,
+                    price_to_book=peer.price_to_book,
+                )
+                for peer in result.peers
+            ],
+            peer_source=result.peer_source,
+            median_multiples=result.median_multiples,
+            implied_by=result.implied_by,
+            implied_value_per_share=result.implied_value_per_share,
+            warnings=list(result.warnings),
+        )
+
+    @staticmethod
+    def _peer_multiples(suggestion, figures_of):
+        """The multiples of one comparable company, or nothing."""
+        try:
+            figures = figures_of(suggestion.ticker)
+        except ProviderError:
+            # A comparable company that cannot be read is left out; the
+            # median of the others is still a median.
+            return None
+        return PeerMultiples(
+            ticker=figures.ticker,
+            name=figures.name,
+            reason=suggestion.reason,
+            **multiples_of(figures),
+        )
+
+    def _peer_suggestions(
+        self, symbol: str, fundamentals: Fundamentals
+    ) -> tuple[list[PeerSuggestion], str]:
+        """The comparable companies, and where the list came from.
+
+        They are asked to the model once per company: the industry does not
+        change between two requests.
+        """
+        with self._cache_guard:
+            cached = self._peers_cache.get(symbol)
+        if cached is not None:
+            return cached
+        if self.analyst is not None:
+            suggested = self.analyst.suggest_peers(symbol, fundamentals)
+            if suggested:
+                with self._cache_guard:
+                    self._peers_cache[symbol] = (suggested, "analyst")
+                return suggested, "analyst"
+
+        same_sector = [
+            item
+            for item in list_catalog()
+            if item.sector == fundamentals.sector and item.ticker != symbol
+        ]
+        fallback = (
+            [
+                PeerSuggestion(ticker=item.ticker, reason=f"same sector: {item.name}")
+                for item in same_sector[:8]
+            ],
+            "sector",
+        )
+        with self._cache_guard:
+            self._peers_cache[symbol] = fallback
+        return fallback
+
+    @staticmethod
+    def _company_figures(
+        symbol: str, fundamentals: Fundamentals
+    ) -> CompanyFigures:
+        """The figures of the company that is being valued."""
+        return CompanyFigures(
+            ticker=symbol,
+            name=fundamentals.name,
+            market_cap=fundamentals.market_cap,
+            total_debt=fundamentals.total_debt,
+            cash=fundamentals.cash,
+            ebitda=fundamentals.ebitda_ttm,
+            revenue=fundamentals.revenue_ttm,
+            net_income=fundamentals.net_income_ttm,
+            book_equity=fundamentals.equity_book,
+            shares=fundamentals.shares_outstanding,
+        )
+
+    # --------------------------------------------------------------- review
+    def _review_step(
+        self,
+        symbol: str,
+        fundamentals: Fundamentals,
+        result: AnalysisResult,
+        news: list[NewsItem],
+        overrides_key: str = "",
+    ) -> list[ReviewNoteModel]:
+        """What does not hold together in the answer.
+
+        The model reads the numbers the application computed and says which
+        of them do not agree with each other. It is the best effort: a
+        model that cannot be reached simply leaves the answer without a
+        review.
+        """
+        if self.analyst is None:
+            return []
+        key = (symbol, fundamentals.fetched_at, overrides_key)
+        with self._cache_guard:
+            cached = self._review_cache.get(key)
+        if cached is not None:
+            return cached
+        notes = self.analyst.review(
+            symbol, fundamentals, self._review_numbers(result), news
+        )
+        reviewed = [
+            ReviewNoteModel(
+                severity=note.severity, issue=note.issue, about=note.about
+            )
+            for note in notes
+        ]
+        with self._cache_guard:
+            self._review_cache[key] = reviewed
+        return reviewed
+
+    @staticmethod
+    def _review_numbers(result: AnalysisResult) -> dict[str, str]:
+        """The numbers the model is asked to look at.
+
+        They are written with their unit, because a number without one is
+        a number the model reads wrong: the cost of debt and the cost of
+        equity are percentages, and the value per share is an amount.
+        """
+        valuation = result.valuation
+        multiples = result.multiples
+        inputs = result.inputs
+
+        def percent(key: str) -> str | None:
+            value = inputs.get(key)
+            if isinstance(value, (int, float)):
+                return f"{value:.2%}"
+            return None
+
+        def amount(key: str) -> str | None:
+            value = inputs.get(key)
+            if isinstance(value, (int, float)):
+                return f"{value:,.2f}"
+            return None
+
+        numbers: dict[str, str] = {
+            "price": f"{result.price:,.2f}" if result.price is not None else "",
+            "cost of equity (Ke)": (
+                f"{result.wacc.cost_of_equity:.2%}"
+                if result.wacc.cost_of_equity is not None
+                else ""
+            ),
+            "cost of debt before tax (Kd)": percent("pretax_cost_of_debt") or "",
+            "cost of debt after tax": (
+                f"{result.wacc.after_tax_cost_of_debt:.2%}"
+                if result.wacc.after_tax_cost_of_debt is not None
+                else ""
+            ),
+            "credit spread": percent("credit_spread") or "",
+            "interest coverage": (
+                f"{inputs['interest_coverage']:.2f}x"
+                if isinstance(inputs.get("interest_coverage"), (int, float))
+                else ""
+            ),
+            "synthetic rating": str(inputs.get("synthetic_rating") or ""),
+            "debt weight": (
+                f"{result.wacc.debt_weight:.2%}"
+                if result.wacc.debt_weight is not None
+                else ""
+            ),
+            "equity weight": (
+                f"{result.wacc.equity_weight:.2%}"
+                if result.wacc.equity_weight is not None
+                else ""
+            ),
+            "wacc": (
+                f"{result.wacc.wacc:.2%}" if result.wacc.wacc is not None else ""
+            ),
+            "growth rate used": (
+                f"{result.growth.growth:.2%}"
+                if result.growth.growth is not None
+                else ""
+            ),
+            "raw growth rate": (
+                f"{result.growth.raw_growth:.2%}"
+                if result.growth.raw_growth is not None
+                else ""
+            ),
+            "return on equity": percent("roe") or "",
+            "retention ratio": percent("retention_ratio") or "",
+            "base free cash flow": amount("base_fcf") or "",
+            "net debt": amount("net_debt") or "",
+            "shares outstanding": amount("shares_outstanding") or "",
+        }
+        if valuation is not None:
+            numbers["value per share (DCF)"] = (
+                f"{valuation.value_per_share:,.2f}"
+                if valuation.value_per_share is not None
+                else "not reported"
+            )
+            numbers["implied upside"] = (
+                f"{valuation.upside_pct:.1%}"
+                if valuation.upside_pct is not None
+                else ""
+            )
+            numbers["share of the value in the terminal value"] = (
+                f"{valuation.terminal_value_share:.1%}"
+                if valuation.terminal_value_share is not None
+                else ""
+            )
+            numbers["projection years"] = str(valuation.years)
+        if multiples is not None:
+            numbers["value per share (by multiples)"] = (
+                f"{multiples.implied_value_per_share:,.2f}"
+                if multiples.implied_value_per_share is not None
+                else "not computed"
+            )
+            for multiple, value in multiples.implied_by.items():
+                numbers[f"value by {MULTIPLE_LABELS.get(multiple, multiple)}"] = (
+                    f"{value:,.2f}"
+                )
+        return {key: value for key, value in numbers.items() if value}
 
     def set_overrides(
         self, ticker: str, overrides: Overrides, use_llm: bool = True

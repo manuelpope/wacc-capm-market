@@ -7,9 +7,9 @@ import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +106,7 @@ def utcnow_iso() -> str:
     second shared a mark, and the answer of the model for the older one was
     reused for the newer snapshot.
     """
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 def _age_hours(stamp: str) -> float | None:
@@ -116,8 +116,8 @@ def _age_hours(stamp: str) -> float | None:
     except (TypeError, ValueError):
         return None
     if when.tzinfo is None:
-        when = when.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - when).total_seconds() / 3600.0
+        when = when.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - when).total_seconds() / 3600.0
 
 
 def _news_key(item: dict[str, Any]) -> str:

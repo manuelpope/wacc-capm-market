@@ -27,6 +27,11 @@ SYSTEM_PROMPT = (
     "you are not reasonably confident."
 )
 
+# How many comparable companies are asked for, and how many issues the
+# review reports at most.
+MAX_PEERS = 8
+MAX_REVIEW_NOTES = 5
+
 # field -> (label, accept range, plausible range, output key)
 ESTIMABLE_FIELDS: dict[str, dict] = {
     "pretax_cost_of_debt": {
@@ -90,6 +95,27 @@ class AnalystEstimate:
     notes: dict[str, str] = field(default_factory=dict)
     rejections: list[str] = field(default_factory=list)
     error: str | None = None
+
+
+@dataclass
+class PeerSuggestion:
+    """A comparable company, proposed by the analyst model."""
+
+    ticker: str
+    reason: str | None = None
+
+
+@dataclass
+class ReviewNote:
+    """An inconsistency that the analyst model found in the answer.
+
+    The model does not compute anything here: it reads the numbers that the
+    application computed and says which of them do not hold together.
+    """
+
+    severity: str = "medium"
+    issue: str = ""
+    about: str | None = None
 
 
 def extract_json_object(text: str) -> dict | None:
@@ -260,7 +286,197 @@ class AnalystExtractor:
             update={**updates, "warnings": warnings, "field_sources": sources}
         )
 
+    # ------------------------------------------------------------- comparables
+    def suggest_peers(
+        self, ticker: str, fundamentals: Fundamentals | None
+    ) -> list[PeerSuggestion]:
+        """The companies that are comparable to this one.
+
+        The model knows the industry; the application knows the numbers.
+        The answer of the model is a list of symbols, and the application
+        is the one that reads their data and computes the multiples.
+        """
+        if fundamentals is None:
+            return []
+        prompt = self._build_peers_prompt(ticker, fundamentals)
+        try:
+            raw = self.client.complete(prompt, system=SYSTEM_PROMPT)
+        except Exception:
+            # The model is the best effort: a failure here means no
+            # comparables, not a failed request.
+            return []
+        payload = extract_json_object(raw)
+        if not isinstance(payload, dict):
+            return []
+        suggested = payload.get("peers")
+        if not isinstance(suggested, list):
+            return []
+
+        peers: list[PeerSuggestion] = []
+        seen: set[str] = set()
+        for item in suggested:
+            if isinstance(item, str):
+                symbol, reason = item, None
+            elif isinstance(item, dict):
+                symbol = str(item.get("ticker") or "").strip().upper()
+                reason = item.get("reason")
+                reason = str(reason) if reason else None
+            else:
+                continue
+            if not symbol or symbol in seen or symbol == ticker.strip().upper():
+                continue
+            seen.add(symbol)
+            peers.append(PeerSuggestion(ticker=symbol, reason=reason))
+        return peers[:MAX_PEERS]
+
+    # ----------------------------------------------------------------- review
+    def review(
+        self,
+        ticker: str,
+        fundamentals: Fundamentals | None,
+        numbers: dict[str, object],
+        news: list[NewsItem] | None = None,
+    ) -> list[ReviewNote]:
+        """What does not hold together in this answer.
+
+        The model is given the numbers the application computed and asked
+        for the ones that do not agree with each other. It does not compute
+        anything: it does not get a calculator, and it is told not to
+        invent a number.
+        """
+        prompt = self._build_review_prompt(ticker, fundamentals, numbers, news or [])
+        try:
+            raw = self.client.complete(prompt, system=SYSTEM_PROMPT)
+        except Exception:
+            return []
+        payload = extract_json_object(raw)
+        if not isinstance(payload, dict):
+            return []
+        issues = payload.get("issues")
+        if not isinstance(issues, list):
+            return []
+
+        notes: list[ReviewNote] = []
+        for item in issues[:MAX_REVIEW_NOTES]:
+            if not isinstance(item, dict):
+                continue
+            issue = str(item.get("issue") or "").strip()
+            if not issue:
+                continue
+            severity = str(item.get("severity") or "medium").strip().lower()
+            if severity not in {"high", "medium", "low"}:
+                severity = "medium"
+            about = item.get("about")
+            notes.append(
+                ReviewNote(
+                    severity=severity,
+                    issue=issue,
+                    about=str(about) if about else None,
+                )
+            )
+        return notes
+
     # ----------------------------------------------------------------- prompt
+    def _build_peers_prompt(
+        self, ticker: str, fundamentals: Fundamentals
+    ) -> str:
+        lines = [
+            "Name the companies that are the closest comparables of the one below.",
+            "",
+            f"Ticker: {ticker}",
+            f"Company: {fundamentals.name}",
+        ]
+        if fundamentals.sector:
+            lines.append(f"Sector: {fundamentals.sector}")
+        if getattr(fundamentals, "industry", None):
+            lines.append(f"Industry: {fundamentals.industry}")
+        if fundamentals.market_cap:
+            lines.append(f"Market capitalisation: {fundamentals.market_cap:,.0f}")
+        if fundamentals.revenue_ttm:
+            lines.append(f"Trailing revenue: {fundamentals.revenue_ttm:,.0f}")
+        if fundamentals.pretax_cost_of_debt:
+            lines.append(f"Cost of debt: {fundamentals.pretax_cost_of_debt:.2%}")
+        lines.extend(
+            [
+                "",
+                "Rules:",
+                "- Only companies of the same business, and of a similar size.",
+                "- Between four and eight of them.",
+                "- The symbol has to be the one of the main listing.",
+                "- One short sentence saying why each one is comparable.",
+                "- If you do not know any comparable company, answer with an empty list.",
+                "",
+                'Format: {"peers": [{"ticker": "AAA", "reason": "one short sentence"}]}',
+            ]
+        )
+        return "\n".join(lines)
+
+    def _build_review_prompt(
+        self,
+        ticker: str,
+        fundamentals: Fundamentals | None,
+        numbers: dict[str, object],
+        news: list[NewsItem],
+    ) -> str:
+        lines = [
+            "You are reading a valuation that has already been computed.",
+            "Point out the numbers that do not hold together.",
+            "",
+            f"Ticker: {ticker}",
+        ]
+        if fundamentals is not None:
+            lines.append(f"Company: {fundamentals.name}")
+            if fundamentals.sector:
+                lines.append(f"Sector: {fundamentals.sector}")
+        lines.extend(["", "The computed numbers:", *self._number_lines(numbers)])
+        lines.extend(
+            [
+                "",
+                "How to read them:",
+                "- The wacc is the weighted average of the cost of equity and the "
+                "cost of debt AFTER tax. It can be lower than the cost of equity "
+                "when the debt is cheap, and that is not an inconsistency.",
+                "- The growth rate used is often lower than the raw growth rate: "
+                "the raw one comes from a return on equity that buybacks inflate, "
+                "and the ceiling of 5% is what reaches the valuation.",
+            ]
+        )
+        lines.extend(
+            [
+                "",
+                "Rules:",
+                "- Answer with JSON only, no prose.",
+                "- Only use the numbers above. Do not compute anything and do not "
+                "invent a number.",
+                "- Point out what does not hold together: a discount rate that is "
+                "out of line with the risk of the company, a growth rate that the "
+                "fundamentals contradict, a terminal value that carries the whole "
+                "answer, a value per share that is far from what the market pays.",
+                "- Each issue is one short sentence, about one thing.",
+                "- At most three issues, and no more than three.",
+                "- severity is high, medium or low.",
+                "- If the numbers hold together, answer with an empty list.",
+                "",
+                'Format: {"issues": [{"severity": "high", "issue": "one sentence", '
+                '"about": "the name of the number"}]}',
+            ]
+        )
+        return "\n".join(lines)
+
+    @staticmethod
+    def _number_lines(numbers: dict[str, object]) -> list[str]:
+        lines: list[str] = []
+        for key, value in numbers.items():
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                lines.append(f"- {key}: {'yes' if value else 'no'}")
+            elif isinstance(value, (int, float)):
+                lines.append(f"- {key}: {value:,.4f}")
+            else:
+                lines.append(f"- {key}: {value}")
+        return lines
+
     def _build_prompt(
         self,
         ticker: str,

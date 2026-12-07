@@ -130,6 +130,14 @@
   "wacc":    { "cost_of_equity": 0.1011, "wacc": 0.1027, ... },
   "growth":  { "raw_growth": 1.061, "growth": 0.05, "capped": true, "reason": "..." },
   "valuation": { "base_fcf": 114540000000, "value_per_share": 155.33, ... },
+  "multiples": {
+    "peers": [ { "ticker": "MSFT", "pe": 31.4, "reason": "the same business" } ],
+    "peer_source": "analyst",
+    "median_multiples": { "pe": 29.8, "ev_ebitda": 24.1 },
+    "implied_value_per_share": 402.18
+  },
+  "review": [ { "severity": "high", "issue": "...", "about": "value per share" } ],
+  "policy":  { "equity_risk_premium": 0.05, "growth_ceiling": 0.05, ... },
   "news":    [ { "title": "...", "publisher": "...", "published_at": "..." } ],
   "warnings": [ "..." ]
 }</code></pre>
@@ -143,6 +151,14 @@
       <li><code>growth.reason</code> explains every cap that fired.</li>
       <li><code>valuation</code> is <code>null</code> when it could not be
       computed, and the reason is in the warnings.</li>
+      <li><code>multiples</code> is the value by the multiples of the
+      comparable companies, and <code>null</code> when there are none or when
+      the analyst model is switched off.</li>
+      <li><code>review</code> is what the analyst model found in the numbers
+      that were computed. It never changes them.</li>
+      <li><code>policy</code> is the set of rules that produced the answer:
+      the premium of the market, the ceiling of the growth, the horizons and
+      the spread table.</li>
       <li><code>warnings</code> is the honest part. Read it before the
       numbers.</li>
     </ul>

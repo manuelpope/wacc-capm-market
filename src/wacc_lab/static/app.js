@@ -313,6 +313,86 @@ async function loadSensitivity(ticker, useLlm, requestId) {
   }
 }
 
+// The value by the multiples of the comparable companies, next to the
+// value of the discounted cash flow.
+function renderMultiples(analysis) {
+  const multiples = analysis.multiples;
+  const valuation = analysis.valuation;
+  const currency = analysis.currency;
+  const body = $("peers-body");
+  body.innerHTML = "";
+  const warnings = $("multiples-warnings");
+  warnings.innerHTML = "";
+
+  setText("mult-dcf", valuation ? price(valuation.value_per_share, currency) : "—");
+  if (!multiples) {
+    setText("mult-implied", "—");
+    setText("mult-count", "the analyst model is not available");
+    return;
+  }
+  setText(
+    "mult-implied",
+    multiples.implied_value_per_share !== null &&
+      multiples.implied_value_per_share !== undefined
+      ? price(multiples.implied_value_per_share, currency)
+      : "—"
+  );
+  setText(
+    "mult-count",
+    multiples.peers.length
+      ? `${multiples.peers.length} (${multiples.peer_source})`
+      : "none found"
+  );
+
+  for (const peer of multiples.peers) {
+    const row = document.createElement("tr");
+    const name = document.createElement("td");
+    name.textContent = peer.name || peer.ticker;
+    row.appendChild(name);
+    for (const value of [peer.ev_ebitda, peer.pe, peer.ev_sales, peer.price_to_book]) {
+      const cell = document.createElement("td");
+      cell.textContent = value === null || value === undefined ? "—" : number(value, 1);
+      row.appendChild(cell);
+    }
+    const reason = document.createElement("td");
+    reason.textContent = peer.reason || "—";
+    row.appendChild(reason);
+    body.appendChild(row);
+  }
+
+  for (const warning of multiples.warnings || []) {
+    const item = document.createElement("li");
+    item.textContent = warning;
+    warnings.appendChild(item);
+  }
+}
+
+// What the analyst model finds in the answer it has just read.
+function renderReview(analysis) {
+  const list = $("review");
+  list.innerHTML = "";
+  const notes = analysis.review || [];
+  if (!notes.length) {
+    const item = document.createElement("li");
+    item.className = "news-empty";
+    item.textContent = "The model found nothing that does not hold together.";
+    list.appendChild(item);
+    return;
+  }
+  for (const note of notes) {
+    const item = document.createElement("li");
+    item.className = `review-${note.severity || "medium"}`;
+    const label = document.createElement("span");
+    label.className = "review-severity";
+    label.textContent = note.severity || "medium";
+    item.appendChild(label);
+    const text = document.createElement("span");
+    text.textContent = note.about ? `${note.issue} (${note.about})` : note.issue;
+    item.appendChild(text);
+    list.appendChild(item);
+  }
+}
+
 function renderNews(analysis) {
   const list = $("news");
   list.innerHTML = "";
@@ -453,6 +533,8 @@ function render(analysis) {
   }
 
   renderInputs(analysis);
+  renderMultiples(analysis);
+  renderReview(analysis);
   renderNews(analysis);
   renderWarnings(analysis);
 

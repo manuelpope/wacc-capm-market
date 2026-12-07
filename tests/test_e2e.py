@@ -193,3 +193,26 @@ def test_the_coupon_of_an_old_debt_is_reported_next_to_its_yield(client):
     assert any(
         "issued when the rates were lower" in warning for warning in body["warnings"]
     ), body["warnings"]
+
+
+def test_the_comparable_companies_are_priced_with_real_data(client):
+    body = client.get("/api/analysis/AAPL").json()
+
+    multiples = body["multiples"]
+    assert multiples is not None
+    assert multiples["peers"], "the analyst model named no comparable company"
+    for peer in multiples["peers"]:
+        assert peer["ticker"]
+        assert peer["pe"] is None or peer["pe"] > 0
+    assert multiples["implied_value_per_share"] is not None
+    assert multiples["implied_value_per_share"] > 0
+
+
+def test_the_review_of_the_model_reaches_the_answer(client):
+    body = client.get("/api/analysis/AAPL").json()
+
+    review = body["review"]
+    assert review, "the model found nothing at all in the answer"
+    for note in review:
+        assert note["severity"] in {"high", "medium", "low"}
+        assert note["issue"]

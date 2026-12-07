@@ -6,6 +6,7 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
+from test_api import SAMPLE, FakeProvider
 
 from wacc_lab.api import create_app
 from wacc_lab.db import Store
@@ -14,8 +15,6 @@ from wacc_lab.providers.analyst import AnalystExtractor
 from wacc_lab.providers.base import ProviderError
 from wacc_lab.providers.news import YahooNewsProvider
 from wacc_lab.service import AnalysisService
-
-from test_api import FakeProvider, SAMPLE  # noqa: F401  (shared fixtures)
 
 
 def story(title: str, publisher: str = "Reuters", summary: str = "A story.", day: str = "2026-11-18"):

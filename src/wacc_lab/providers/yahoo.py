@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 import yfinance as yf
@@ -28,6 +28,7 @@ from ..engine.credit import (
     market_cost_of_debt,
     synthetic_rating,
 )
+from ..engine.multiples import CompanyFigures
 from ..engine.normalization import normalized_average
 from ..models import Fundamentals
 from ..policy import Policy
@@ -237,6 +238,7 @@ class YahooProvider:
         price = _to_float(info.get("currentPrice")) or _to_float(
             info.get("regularMarketPrice")
         )
+        ebitda = _to_float(info.get("ebitda"))
         shares = _to_float(info.get("sharesOutstanding")) or _value(
             _row_series(q_income, INCOME_ROWS["diluted_shares"])
         )
@@ -450,12 +452,13 @@ class YahooProvider:
             tax_rate=tax_rate,
             roe=roe,
             retention_ratio=retention,
+            ebitda_ttm=ebitda,
             fcf_ttm=fcf_ttm,
             fcf_normalized=fcf_normalized,
             fcf_years=fcf_years,
             net_income_ttm=net_income_ttm,
             revenue_ttm=revenue_ttm,
-            fetched_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+            fetched_at=datetime.now(UTC).isoformat(timespec="microseconds"),
             field_sources={
                 "risk_free_rate": "yahoo" if risk_free_rate is not None else "default",
                 "beta": beta_source,
@@ -469,10 +472,59 @@ class YahooProvider:
                 "tax_rate": tax_source,
                 "roe": roe_source,
                 "retention_ratio": retention_source,
+                "ebitda_ttm": "yahoo" if ebitda is not None else "unavailable",
                 "fcf_ttm": fcf_source,
                 "fcf_normalized": fcf_normalized_source,
             },
             warnings=warnings,
+        )
+
+    def figures(self, symbol: str) -> CompanyFigures:
+        """The figures that the multiples of a company are computed from.
+
+        It is one request, and it is the quote and not the accounts: the
+        comparable companies are read at the pace of the catalogue, not at
+        the pace of a full analysis.
+        """
+        symbol = symbol.strip().upper()
+        try:
+            info = yf.Ticker(symbol).info or {}
+        except Exception as exc:
+            raise ProviderError(
+                f"Yahoo Finance request failed for {symbol}: {exc}"
+            ) from exc
+        if not info:
+            raise ProviderError(f"Yahoo Finance returned no profile data for {symbol}")
+
+        shares = _to_float(info.get("sharesOutstanding"))
+        market_cap = _to_float(info.get("marketCap"))
+        if market_cap is None:
+            price = _to_float(info.get("currentPrice"))
+            if price is not None and shares is not None:
+                market_cap = price * shares
+        earnings_per_share = _to_float(info.get("trailingEps"))
+        book_value_per_share = _to_float(info.get("bookValue"))
+        net_income = (
+            earnings_per_share * shares
+            if earnings_per_share is not None and shares is not None
+            else None
+        )
+        book_equity = (
+            book_value_per_share * shares
+            if book_value_per_share is not None and shares is not None
+            else None
+        )
+        return CompanyFigures(
+            ticker=symbol,
+            name=info.get("shortName") or info.get("longName"),
+            market_cap=market_cap,
+            total_debt=_to_float(info.get("totalDebt")),
+            cash=_to_float(info.get("totalCash")),
+            ebitda=_to_float(info.get("ebitda")),
+            revenue=_to_float(info.get("totalRevenue")),
+            net_income=net_income,
+            book_equity=book_equity,
+            shares=shares,
         )
 
     # ------------------------------------------------------------------ parts
@@ -506,7 +558,7 @@ class YahooProvider:
         return rate
 
     @staticmethod
-    def _has_price_history(handle: "yf.Ticker") -> bool:
+    def _has_price_history(handle: yf.Ticker) -> bool:
         try:
             history = handle.history(period="5d")
         except Exception:

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from wacc_lab.db import utcnow_iso
 from wacc_lab.engine.growth import (
     GrowthInputs,
     apply_growth_caps,
@@ -19,7 +20,6 @@ from wacc_lab.engine.growth import (
 from wacc_lab.engine.normalization import normalized_average
 from wacc_lab.engine.valuation import ValuationInputs, compute_valuation
 from wacc_lab.engine.wacc import WaccInputs, compute_wacc
-from wacc_lab.db import utcnow_iso
 from wacc_lab.policy import Policy
 
 # ---------------------------------------------------------- the cost of capital

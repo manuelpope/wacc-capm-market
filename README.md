@@ -99,9 +99,9 @@ WACC_LAB_E2E=1 .venv/bin/python -m pytest tests/test_e2e.py -q
 ## The documentation
 
 There is a wiki in [`docs/`](docs/), written as plain HTML with no build step:
-nine pages that cover the quick start, the methodology, the analyst fallback,
-the sensitivity grid, the interface, the API, the architecture and the honest
-list of what the tool cannot do.
+ten pages that cover the quick start, the methodology, why the model holds and
+where it does not, the analyst fallback, the sensitivity grid, the interface,
+the API, the architecture and the honest list of what the tool cannot do.
 
 While the server is running it is served at
 <http://127.0.0.1:8000/wiki/> (FastAPI keeps `/docs` for its own interactive
@@ -221,6 +221,31 @@ fallback, and `WACC_LAB_LLM_MODE=completions` switches to the plain
 `/v1/completions` endpoint for those builds.
 
 ---
+
+## The comparable companies and the review of the answer
+
+The discounted cash flow says what the model believes. Two more things are put
+next to it, and both come from the analyst model.
+
+**The comparable companies.** The model is asked which companies are the
+closest comparables of this one — it knows the industry, the application does
+not. It answers with a list of symbols and a sentence for each; the application
+reads their data and computes the multiples itself (EV/EBITDA, P/E, EV/Sales
+and P/B), because the multiples Yahoo publishes are the multiples of the quote
+and are sometimes the ones of another listing. Every multiple is applied on its
+own and the answer is the median of what they say. When the model is not there,
+the companies of the same sector in the catalogue are the fallback.
+
+**The review of the answer.** The model is given the numbers the application
+computed — the cost of equity and of debt, the weights, the growth rate, the
+share of the value that the terminal value carries, the value per share and
+the value by multiples — and is asked which of them do not hold together. It
+does not compute anything and it does not get a calculator: it is given the
+numbers and it points at the ones that disagree. The notes travel with the
+answer, with a severity.
+
+Both are the best effort: a model that cannot be reached leaves the answer
+without comparables and without a review.
 
 ## Sensitivity (WACC x g)
 

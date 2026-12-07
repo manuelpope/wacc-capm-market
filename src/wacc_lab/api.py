@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import logging
 import math
-import re
 import time
 import uuid
+from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from typing import Annotated
 
 from .config import STATIC_DIR, WIKI_DIR, Settings
 from .db import Store

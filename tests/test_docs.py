@@ -23,6 +23,7 @@ EXPECTED_PAGES = {
     "index.html",
     "quickstart.html",
     "methodology.html",
+    "model.html",
     "analyst.html",
     "sensitivity.html",
     "interface.html",

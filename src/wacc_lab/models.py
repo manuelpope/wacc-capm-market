@@ -74,6 +74,7 @@ class Fundamentals(BaseModel):
     roe: float | None = None
     retention_ratio: float | None = None
 
+    ebitda_ttm: float | None = None
     fcf_ttm: float | None = None
     fcf_normalized: float | None = None
     fcf_years: int = 0
@@ -254,6 +255,10 @@ class AnalysisResult(BaseModel):
     wacc: WaccBreakdown
     growth: GrowthBreakdown
     valuation: ValuationBreakdown | None = None
+    # The value by the multiples of the comparable companies, and what the
+    # analyst model thinks of the whole answer.
+    multiples: MultiplesResultModel | None = None
+    review: list[ReviewNoteModel] = Field(default_factory=list)
     news: list[NewsItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     # How long each stage of the answer took. It is the difference between
@@ -286,6 +291,37 @@ class NewsItem(BaseModel):
     link: str | None = None
     summary: str | None = None
     relevance: int = 0
+
+
+class PeerMultiplesModel(BaseModel):
+    """The multiples of one comparable company."""
+
+    ticker: str
+    name: str | None = None
+    reason: str | None = None
+    ev_ebitda: float | None = None
+    pe: float | None = None
+    ev_sales: float | None = None
+    price_to_book: float | None = None
+
+
+class MultiplesResultModel(BaseModel):
+    """The value of the company by the multiples of its comparables."""
+
+    peers: list[PeerMultiplesModel] = Field(default_factory=list)
+    peer_source: str = "analyst"
+    median_multiples: dict[str, float] = Field(default_factory=dict)
+    implied_by: dict[str, float] = Field(default_factory=dict)
+    implied_value_per_share: float | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ReviewNoteModel(BaseModel):
+    """An inconsistency that the analyst model found in the answer."""
+
+    severity: str = "medium"
+    issue: str
+    about: str | None = None
 
 
 class SensitivityCellModel(BaseModel):
