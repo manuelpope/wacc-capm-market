@@ -84,6 +84,7 @@ T14 | S11 | inline | done | fourth review: the guards of the input and of the an
 T15 | S11 | inline | done | fourth review: the request path never gets stuck, the deadline of the model, one flight per ticker
 T16 | S10 | inline | done | fourth review: the currency of the accounts, the sign of the capex, the rules of g
 T17 | S6 | inline | done | fourth review: the schema of the base, the log, the end to end test
+T18 | S10 | inline | done | fifth review: the cost of the debt is the yield at market, not the coupon
 
 ## Log
 
@@ -207,3 +208,23 @@ L27 (2026-12-07): Fourth review pass, on the robustness of the product and not o
 4. **The base keeps up and the flow is tested.** The database carries the version of its schema and is brought forward when it is opened. The overrides and the estimates of the model are validated when they are read. The application says what it does: every request is logged with an identifier and every answer carries the time of each stage. And there is an end to end test, against the real Yahoo Finance and the real model, that walks the whole flow on a database of its own.
 
 The suite is 248 tests, 239 of them offline and 9 of them end to end. The end to end run is the one that matters: it starts the application as it is started in production and walks the flow — pick a ticker, read the analysis, change an input, read the grid, put everything back — against the real data.
+
+L28 (2026-12-07): The user said that what matters most is the rules of the business, and asked whether the debt was an error. It was, and it was bigger than it looked.
+
+**The finding.** The cost of the debt was `interest expense ÷ total debt`, which is the *coupon* the company signed at, not the yield its debt trades at. Measured against the real data of that morning, with the ten-year yield at 5.02%:
+
+| ticker | coupon | coverage | |
+|---|---|---|---|
+| T (AT&T) | 4.19% | 3.4x | below the risk-free rate |
+| VZ | 4.04% | 3.9x | below the risk-free rate |
+| DUK | 4.09% | 2.7x | below the risk-free rate |
+| MSFT | 5.63% | 56.1x | fine |
+| BAC | 14.16% | — | a bank: its debt is deposits |
+
+Three companies with a cost of debt below the risk-free rate: their debt was issued when the rates were between zero and three per cent, and the coupon is not what the market charges today. With the debt at about half the weight, the WACC was understated by 150 basis points for AT&T and Duke and 94 for Verizon, which on a five year model with a terminal value is around a quarter of the valuation.
+
+**The rule.** The synthetic rating: the interest coverage of a company (EBIT over its interest, both of which the provider already reads) decides the rating it would get, and the rating decides the spread it pays over the risk-free rate. The table of spreads is the published one for the companies of the United States, and it lives in the policy with the rest of the rules, so it is configurable and it is reported in every answer. The coupon is not thrown away: it stays as a diagnostic, and the answer warns when the two differ by more than a point, because that is exactly what tells that the debt was issued in another rate environment.
+
+**The bank.** The user decided that a financial company is resolved by the analyst model, as it already is for any other input that cannot be read: the provider reports that its "debt" is deposits, the model estimates the cost of the debt, and the answer carries a loud warning that the capital structure of a bank is not comparable with the one of an industrial company, so the valuation is indicative at best.
+
+**The measurement.** Before and after, with the real provider: AT&T 5.24% → 6.76%, Verizon 4.72% → 5.66%, Duke 5.07% → 6.55%, Microsoft 10.21% → 10.21%. The suite is 308 tests, 297 offline and 11 end to end.
