@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Self
@@ -16,7 +18,7 @@ from wacc_lab.providers.analyst import (
     extract_json_object,
     missing_gaps,
 )
-from wacc_lab.providers.llm import LLMConfig, OpenAICompatibleClient
+from wacc_lab.providers.llm import LLMConfig, LLMError, OpenAICompatibleClient
 
 
 class FakeLLM:
@@ -471,3 +473,64 @@ def test_the_client_falls_back_to_a_plainer_payload(monkeypatch):
 
     assert client.complete("hello") == "OK"
     assert len(requests) == 2
+
+
+def test_the_budget_of_the_call_is_shared_by_the_fallbacks(monkeypatch):
+    # Three payloads are tried, and each one used to be allowed to take the
+    # whole timeout: a model that was slow could hold a request for three
+    # times the configured time.
+    timeouts: list[float] = []
+
+    def fake_urlopen(request, timeout=None):
+        timeouts.append(timeout)
+        time.sleep(0.02)
+        raise urllib.error.URLError("not reachable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    client = OpenAICompatibleClient(
+        LLMConfig(base_url="http://host/v1", model="m", timeout=30.0)
+    )
+
+    with pytest.raises(LLMError):
+        client.complete("hello")
+
+    assert len(timeouts) == 3
+    assert all(timeout <= 30.0 for timeout in timeouts)
+    # The budget shrinks with every attempt.
+    assert timeouts[-1] < timeouts[0]
+
+
+def test_the_call_gives_up_when_the_budget_is_gone(monkeypatch):
+    attempts: list[float] = []
+
+    def fake_urlopen(request, timeout=None):
+        attempts.append(timeout)
+        time.sleep(timeout)
+        raise urllib.error.URLError("not reachable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    client = OpenAICompatibleClient(
+        LLMConfig(base_url="http://host/v1", model="m", timeout=0.2)
+    )
+
+    with pytest.raises(LLMError):
+        client.complete("hello")
+
+    # The second attempt finds no budget left and is not even sent.
+    assert len(attempts) < 3
+
+
+def test_a_connection_that_is_dropped_is_an_error_of_the_model(monkeypatch):
+    def fake_urlopen(request, timeout=None):
+        raise http.client.RemoteDisconnected("closed by the peer")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    client = OpenAICompatibleClient(
+        LLMConfig(base_url="http://host/v1", model="m", timeout=1.0)
+    )
+
+    with pytest.raises(LLMError):
+        client.complete("hello")

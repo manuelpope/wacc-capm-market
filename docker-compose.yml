@@ -17,7 +17,10 @@ services:
       # The store lives in the volume, not in the image.
       WACC_LAB_DB: /data/wacc_lab.db
     ports:
-      - "8000:8000"
+      # The tool is for local use: the port is published on the loopback
+      # only, so that nothing of the machine it runs on is exposed to the
+      # network it is attached to.
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./.env:/app/.env:ro
       - wacc-data:/data

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 import pytest
@@ -356,13 +360,19 @@ def test_the_analyst_estimates_are_reused_instead_of_being_asked_again(tmp_path)
     assert provider.calls == ["AAPL"]
 
 
-def build_client_with_a_counted_analyst(tmp_path, response: str, fundamentals):
+def build_client_with_a_counted_analyst(
+    tmp_path, response: str, fundamentals, failure_ttl_seconds: float = 600.0
+):
     provider = FakeProvider(fundamentals)
     store = Store(tmp_path / "test.db")
     llm = FakeLLM(response)
     analyst = AnalystExtractor(llm, model_label="the analyst model (test)")
     service = AnalysisService(
-        store=store, provider=provider, ttl_hours=24, analyst=analyst
+        store=store,
+        provider=provider,
+        ttl_hours=24,
+        analyst=analyst,
+        analyst_failure_ttl_seconds=failure_ttl_seconds,
     )
     return TestClient(create_app(service)), llm
 
@@ -388,7 +398,7 @@ def test_the_model_is_not_asked_again_when_it_declines_every_field(tmp_path):
     assert len(llm.calls) == 1
 
 
-def test_a_failure_of_the_model_is_not_cached(tmp_path):
+def test_a_failure_of_the_model_is_remembered_for_a_while(tmp_path):
     gap = SAMPLE.model_copy(
         update={
             "roe": None,
@@ -402,7 +412,27 @@ def test_a_failure_of_the_model_is_not_cached(tmp_path):
     test_client.get("/api/analysis/AAPL")
     test_client.get("/api/analysis/AAPL")
 
-    # The model may well be reachable on the next request.
+    # The model may well be reachable on the next request, so the failure is
+    # not kept forever. But asking again on every request means paying the
+    # whole timeout of the model every time, so the failure is remembered
+    # for a while first.
+    assert len(llm.calls) == 1
+
+
+def test_the_model_is_asked_again_once_the_failure_is_old(tmp_path):
+    gap = SAMPLE.model_copy(
+        update={
+            "roe": None,
+            "field_sources": {**SAMPLE.field_sources, "roe": "unavailable"},
+        }
+    )
+    test_client, llm = build_client_with_a_counted_analyst(
+        tmp_path, "I cannot answer that.", gap, failure_ttl_seconds=0.0
+    )
+
+    test_client.get("/api/analysis/AAPL")
+    test_client.get("/api/analysis/AAPL")
+
     assert len(llm.calls) == 2
 
 
@@ -633,3 +663,90 @@ def test_writes_and_reads_in_parallel_do_not_collide(tmp_path):
         codes = list(pool.map(mixed, range(12)))
 
     assert all(code == 200 for code in codes)
+
+
+# ------------------------------------------------------- the service under load
+
+
+def test_two_requests_for_the_same_ticker_in_parallel_download_it_once(tmp_path):
+    class SlowProvider(FakeProvider):
+        def fetch(self, ticker, use_llm=True):
+            time.sleep(0.4)
+            return super().fetch(ticker, use_llm)
+
+    provider = SlowProvider(SAMPLE)
+    store = Store(tmp_path / "test.db")
+    service = AnalysisService(store=store, provider=provider, ttl_hours=24)
+    test_client = TestClient(create_app(service))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        responses = list(
+            pool.map(lambda _: test_client.get("/api/analysis/AAPL"), range(8))
+        )
+
+    assert all(response.status_code == 200 for response in responses)
+    # The eight requests wait for each other instead of downloading the same
+    # company eight times.
+    assert provider.calls == ["AAPL"]
+
+
+def test_the_health_endpoint_does_not_wait_for_the_threadpool(tmp_path):
+    # A synchronous route runs in the threadpool, the same pool the slow
+    # analyses use. A health check that waits for a free thread is a health
+    # check that times out when the application is busy, and a container
+    # whose health check times out is a container that restarts itself. The
+    # route is asynchronous on purpose, so it never waits for a thread.
+    app = create_app(
+        AnalysisService(
+            store=Store(tmp_path / "test.db"), provider=FakeProvider(SAMPLE)
+        )
+    )
+
+    route = next(
+        route
+        for route in app.routes
+        if getattr(route, "path", "") == "/api/health"
+    )
+
+    assert inspect.iscoroutinefunction(route.endpoint)
+
+
+def test_the_health_endpoint_answers_while_the_analysis_is_stuck(tmp_path):
+    class BlockingProvider:
+        """A provider that holds every request until it is released."""
+
+        def __init__(self) -> None:
+            self.entered = threading.Semaphore(0)
+            self.release = threading.Event()
+            self.calls: list[str] = []
+
+        def fetch(self, ticker: str, use_llm: bool = True) -> Fundamentals:
+            self.calls.append(ticker)
+            self.entered.release()
+            self.release.wait(timeout=5.0)
+            return SAMPLE.model_copy(update={"ticker": ticker.upper()})
+
+    provider = BlockingProvider()
+    store = Store(tmp_path / "test.db")
+    service = AnalysisService(store=store, provider=provider, ttl_hours=24)
+    test_client = TestClient(create_app(service))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        slow = [
+            pool.submit(test_client.get, f"/api/analysis/TICK{index}")
+            for index in range(8)
+        ]
+        for _ in range(8):
+            assert provider.entered.acquire(timeout=5.0)
+
+        started = time.monotonic()
+        health = test_client.get("/api/health")
+        elapsed = time.monotonic() - started
+
+        provider.release.set()
+
+    assert health.status_code == 200
+    # The health endpoint does not wait for the analyses that are running.
+    assert elapsed < 1.0
+    for request in slow:
+        request.result()

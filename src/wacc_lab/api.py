@@ -114,7 +114,16 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
         )
 
     @app.get("/api/health")
-    def health() -> dict[str, object]:
+    async def health() -> dict[str, object]:
+        """The state of the service, in a route that never waits.
+
+        The endpoint is asynchronous on purpose: a synchronous route runs in
+        the threadpool, the same pool the analysis requests use, and a pool
+        full of slow answers is a pool that cannot answer the health check
+        either. The container then believes the app is broken and restarts
+        it. An asynchronous route runs on the event loop, which is never
+        blocked by the work of the pool.
+        """
         analyst = active_service.analyst
         return {
             "status": "ok",

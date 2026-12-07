@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from datetime import UTC, datetime
 from typing import Any
 
 from .db import Store, utcnow_iso
@@ -31,6 +33,11 @@ DEFAULT_TAX_RATE = 0.21
 DEFAULT_RISK_FREE_RATE = 0.04
 DEFAULT_COST_OF_DEBT_SPREAD = 0.015
 DEFAULT_PROJECTION_YEARS = 5
+# How long a failure of the analyst model is remembered before it is asked
+# again. The failure is not cached forever, so a model that comes back is
+# used again; it is not forgotten at once either, so a request does not pay
+# the whole timeout of the model every time it is made.
+DEFAULT_ANALYST_FAILURE_TTL_SECONDS = 600.0
 
 
 class AnalysisService:
@@ -43,6 +50,7 @@ class AnalysisService:
         news_provider: NewsProvider | None = None,
         news_ttl_hours: float = 6.0,
         news_limit: int = 8,
+        analyst_failure_ttl_seconds: float = DEFAULT_ANALYST_FAILURE_TTL_SECONDS,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -51,20 +59,36 @@ class AnalysisService:
         self.news_provider = news_provider
         self.news_ttl_hours = news_ttl_hours
         self.news_limit = news_limit
+        self.analyst_failure_ttl_seconds = analyst_failure_ttl_seconds
+        # One lock per ticker: the requests that ask for the same company
+        # wait for each other instead of downloading it and asking the model
+        # several times at once.
+        self._ticker_locks: dict[str, threading.Lock] = {}
+        self._ticker_locks_guard = threading.Lock()
 
     # ------------------------------------------------------------- public API
     def analyze(
         self, ticker: str, refresh: bool = False, use_llm: bool = True
     ) -> AnalysisResult:
         symbol = ticker.strip().upper()
-        fundamentals, status = self._snapshot(symbol, refresh)
-        news = self._news_step(symbol, refresh, use_llm, fundamentals.name)
-        if use_llm and self.analyst is not None:
-            fundamentals = self._analyst_step(symbol, fundamentals, news)
-        overrides = self.store.get_overrides(symbol)
-        result = self._build(symbol, fundamentals, overrides, status, news)
-        result.cache.computed_at = utcnow_iso()
-        return result
+        with self._lock_for(symbol):
+            fundamentals, status = self._snapshot(symbol, refresh)
+            news = self._news_step(symbol, refresh, use_llm, fundamentals.name)
+            if use_llm and self.analyst is not None:
+                fundamentals = self._analyst_step(symbol, fundamentals, news)
+            overrides = self.store.get_overrides(symbol)
+            result = self._build(symbol, fundamentals, overrides, status, news)
+            result.cache.computed_at = utcnow_iso()
+            return result
+
+    def _lock_for(self, symbol: str) -> threading.Lock:
+        """The lock of a ticker, created the first time it is asked for."""
+        with self._ticker_locks_guard:
+            lock = self._ticker_locks.get(symbol)
+            if lock is None:
+                lock = threading.Lock()
+                self._ticker_locks[symbol] = lock
+            return lock
 
     def set_overrides(
         self, ticker: str, overrides: Overrides, use_llm: bool = True
@@ -219,7 +243,25 @@ class AnalysisService:
             return fundamentals
 
         stored = self.store.get_llm_estimates(symbol)
-        if stored and stored.get("snapshot_at") == fundamentals.fetched_at:
+        for_this_snapshot = bool(stored) and stored.get("snapshot_at") == (
+            fundamentals.fetched_at
+        )
+        cached_error = stored.get("error") if stored else None
+
+        if for_this_snapshot and cached_error:
+            if self._failure_is_recent(stored.get("failed_at")):
+                # The model was asked and it failed. Asking it again on every
+                # request would pay the whole timeout of the model every
+                # time, which is what made a model that was down feel like a
+                # tool that was down.
+                estimate = AnalystEstimate(error=str(cached_error))
+            else:
+                # The wait is over: the model is given another chance.
+                estimate = self.analyst.estimate(
+                    symbol, fundamentals, gaps, news=news
+                )
+                self._save_estimate(symbol, fundamentals, estimate)
+        elif for_this_snapshot:
             # The model already answered for this snapshot, so it is not
             # asked again. The answer is kept even when it was empty: a model
             # that declined every field is an answer too, and asking again on
@@ -229,17 +271,38 @@ class AnalysisService:
             )
         else:
             estimate = self.analyst.estimate(symbol, fundamentals, gaps, news=news)
-            if estimate.error is None:
-                # A failure is not cached: the model may well be reachable on
-                # the next request.
-                self.store.save_llm_estimates(
-                    ticker=symbol,
-                    snapshot_at=fundamentals.fetched_at,
-                    model=self.analyst.model_label,
-                    values=estimate.values,
-                    notes=estimate.notes,
-                )
+            self._save_estimate(symbol, fundamentals, estimate)
         return self.analyst.apply(fundamentals, estimate)
+
+    def _save_estimate(
+        self, symbol: str, fundamentals: Fundamentals, estimate: AnalystEstimate
+    ) -> None:
+        """Keep the answer of the model, or the failure of it.
+
+        Both are kept: the failure is remembered for a short while, so that
+        a model that is down is not asked again on every single request.
+        """
+        self.store.save_llm_estimates(
+            ticker=symbol,
+            snapshot_at=fundamentals.fetched_at,
+            model=self.analyst.model_label if self.analyst else "the analyst model",
+            values=estimate.values,
+            notes=estimate.notes,
+            error=estimate.error,
+        )
+
+    def _failure_is_recent(self, failed_at: object) -> bool:
+        """Whether a failure of the model happened a moment ago."""
+        if not isinstance(failed_at, str) or not failed_at:
+            return False
+        try:
+            when = datetime.fromisoformat(failed_at)
+        except ValueError:
+            return False
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        age = (datetime.now(UTC) - when).total_seconds()
+        return age < self.analyst_failure_ttl_seconds
 
     def _fetch(self, symbol: str) -> Fundamentals:
         fundamentals = self.provider.fetch(symbol)

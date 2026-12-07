@@ -267,9 +267,16 @@ class Store:
         model: str,
         values: dict[str, float],
         notes: dict[str, str] | None = None,
+        error: str | None = None,
     ) -> str:
         updated_at = utcnow_iso()
-        payload = {"values": values, "notes": notes or {}}
+        payload: dict[str, Any] = {"values": values, "notes": notes or {}}
+        if error is not None:
+            # A failure is kept as well, with the moment it happened: the
+            # service uses it to wait a little before asking the model
+            # again, instead of paying the whole timeout on every request.
+            payload["error"] = error
+            payload["failed_at"] = updated_at
         with self._session() as conn:
             conn.execute(
                 "INSERT INTO llm_estimates (ticker, updated_at, snapshot_at, model, payload) "

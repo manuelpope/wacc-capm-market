@@ -11,7 +11,9 @@ all expose ``/v1/chat/completions``. Two details matter in practice:
 
 from __future__ import annotations
 
+import http.client
 import json
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -42,10 +44,19 @@ class OpenAICompatibleClient:
 
     # ------------------------------------------------------------------ public
     def complete(self, prompt: str, system: str | None = None) -> str:
+        """The answer of the model, or an error.
+
+        The timeout of the configuration is the deadline of the whole call,
+        not the timeout of each attempt: the client tries up to three
+        payloads, and every one of them used to be allowed to take the
+        full timeout, so a model that was slow or unreachable could hold a
+        request for three times the configured time.
+        """
+        deadline = time.monotonic() + self.config.timeout
         if self.config.mode == "completions":
-            text = self._post_completions(prompt, system)
+            text = self._post_completions(prompt, system, deadline)
         else:
-            text = self._post_chat(prompt, system)
+            text = self._post_chat(prompt, system, deadline)
         text = text.strip()
         if not text:
             raise LLMError("the model returned an empty response")
@@ -58,14 +69,17 @@ class OpenAICompatibleClient:
             headers["Authorization"] = f"Bearer {self.config.api_key}"
         return headers
 
-    def _post(self, path: str, payload: dict | None) -> dict:
+    def _post(self, path: str, payload: dict | None, deadline: float) -> dict:
         url = f"{self.config.base_url.rstrip('/')}{path}"
         body = None if payload is None else json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
             url, data=body, headers=self._headers(), method="GET" if payload is None else "POST"
         )
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise LLMError(f"{url} ran out of the {self.config.timeout:.0f}s budget")
         try:
-            with urllib.request.urlopen(request, timeout=self.config.timeout) as response:
+            with urllib.request.urlopen(request, timeout=remaining) as response:
                 raw = response.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
             detail = exc.read()[:200].decode("utf-8", errors="replace")
@@ -73,13 +87,18 @@ class OpenAICompatibleClient:
         except urllib.error.URLError as exc:
             raise LLMError(f"could not reach {url}: {exc.reason}") from exc
         except TimeoutError as exc:
-            raise LLMError(f"{url} timed out after {self.config.timeout}s") from exc
+            raise LLMError(f"{url} timed out after {self.config.timeout:.0f}s") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            # A connection that is dropped in the middle of an answer, a TLS
+            # handshake that fails, a body that arrives half way: the model is
+            # not reachable, which is what this says.
+            raise LLMError(f"could not reach {url}: {exc}") from exc
         try:
             return json.loads(raw)
         except json.JSONDecodeError as exc:
             raise LLMError(f"{url} returned a non-JSON payload") from exc
 
-    def _post_chat(self, prompt: str, system: str | None) -> str:
+    def _post_chat(self, prompt: str, system: str | None, deadline: float) -> str:
         messages: list[dict[str, str]] = []
         if system:
             messages.append({"role": "system", "content": system})
@@ -116,7 +135,7 @@ class OpenAICompatibleClient:
         last_error: LLMError | None = None
         for payload in payloads:
             try:
-                data = self._post("/chat/completions", payload)
+                data = self._post("/chat/completions", payload, deadline)
                 break
             except LLMError as exc:
                 last_error = exc
@@ -134,7 +153,9 @@ class OpenAICompatibleClient:
             content = (choices[0].get("text") or "").strip()
         return content
 
-    def _post_completions(self, prompt: str, system: str | None) -> str:
+    def _post_completions(
+        self, prompt: str, system: str | None, deadline: float
+    ) -> str:
         full_prompt = f"{system}\n\n{prompt}" if system else prompt
         payload = {
             "model": self.config.model,
@@ -145,7 +166,7 @@ class OpenAICompatibleClient:
         }
         if self.config.user:
             payload["user"] = self.config.user
-        data = self._post("/completions", payload)
+        data = self._post("/completions", payload, deadline)
         choices = data.get("choices") or []
         if not choices:
             raise LLMError("the model returned no choices")

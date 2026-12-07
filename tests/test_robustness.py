@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 
 import pytest
+from pydantic import ValidationError
 
 from wacc_lab.db import Store
 from wacc_lab.models import (
@@ -80,7 +81,7 @@ def build_result(**valuation_overrides) -> AnalysisResult:
     ],
 )
 def test_an_override_outside_its_range_is_refused(payload):
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         Overrides(**payload)
 
 

@@ -44,7 +44,9 @@ cp .env.example .env
 The app reads it when it starts, and a real environment variable always wins
 over the file. The short names of the gateway credentials file — `url`,
 `model`, `user` and `MMX-API-KEY_VIRTUAL` — are read as aliases of the
-canonical variables. `.env` is in `.gitignore` and
+canonical variables, and only from the file: they are generic enough that a
+variable of the same name in the shell of the host is not the gateway.
+`.env` is in `.gitignore` and
 only the template is tracked.
 
 Run it in Docker instead:
@@ -54,7 +56,9 @@ docker compose up --build
 ```
 
 The store lives in a volume named `wacc-data`, and the env file is mounted
-read-only at `/app/.env`, so the secrets never enter an image layer.
+read-only at `/app/.env`, so the secrets never enter an image layer. The port
+is published on the loopback of the host only: the tool is for local use, and
+nothing of the machine it runs on is exposed to the network it is attached to.
 
 A host without `/etc/resolv.conf` leaves the containers without a resolver,
 and Yahoo Finance stops answering. When that is the case, give the service a
@@ -64,7 +68,7 @@ resolver in a `docker-compose.override.yml`:
 services:
   wacc-lab:
     ports: !override
-      - "5001:8000"
+      - "127.0.0.1:5001:8000"
     dns:
       - 192.168.0.160
 ```
@@ -347,7 +351,11 @@ WACC_LAB_LLM_ENABLED=1
 A base URL that carries only a host and a port gets the `/v1` prefix of the
 OpenAI-compatible API. The short names of the gateway credentials file are
 read as aliases — `url`, `model`, `user` and `MMX-API-KEY_VIRTUAL` — and the
-canonical name always wins.
+canonical name always wins. The aliases are read from the file only, never
+from the shell of the host: a variable called `model` or `user` in the shell
+is not the gateway. The timeout is the deadline of the whole call, the three
+payloads the client tries included, so a model that does not answer holds a
+request for that long and no longer.
 
 ---
 
