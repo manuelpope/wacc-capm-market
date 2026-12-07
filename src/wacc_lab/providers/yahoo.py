@@ -397,7 +397,7 @@ class YahooProvider:
             fcf_years=fcf_years,
             net_income_ttm=net_income_ttm,
             revenue_ttm=revenue_ttm,
-            fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            fetched_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
             field_sources={
                 "risk_free_rate": "yahoo" if risk_free_rate is not None else "default",
                 "beta": beta_source,

@@ -153,6 +153,20 @@ class CacheInfo(BaseModel):
     ttl_hours: float
 
 
+class StoredEstimate(BaseModel):
+    """What the store keeps of the answer of the analyst model.
+
+    The values are checked when they are read: a payload that carries a
+    number that is not finite, or a field that is not a number at all, is
+    ignored instead of travelling through the whole answer.
+    """
+
+    values: dict[str, float] = Field(default_factory=dict)
+    notes: dict[str, str] = Field(default_factory=dict)
+    error: str | None = None
+    failed_at: str | None = None
+
+
 class WaccBreakdown(BaseModel):
     cost_of_equity: float | None
     after_tax_cost_of_debt: float | None
@@ -197,6 +211,12 @@ class AnalysisResult(BaseModel):
     name: str
     sector: str | None = None
     currency: str | None = None
+    # The currency of the accounts, and the rate that was used to bring
+    # them into the currency of the quote. They are the same for most of
+    # the companies and different for an American depository receipt.
+    financial_currency: str | None = None
+    fx_rate: float | None = None
+    currency_mismatch: bool = False
     price: float | None = None
     cache: CacheInfo
     inputs: dict[str, float | str | None]
@@ -207,6 +227,9 @@ class AnalysisResult(BaseModel):
     valuation: ValuationBreakdown | None = None
     news: list[NewsItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # How long each stage of the answer took. It is the difference between
+    # a slow model and a slow download.
+    timings_ms: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _no_number_is_not_finite(self) -> AnalysisResult:

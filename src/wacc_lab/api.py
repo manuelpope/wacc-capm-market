@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
+import time
+import uuid
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
@@ -20,7 +23,7 @@ from .providers.base import ProviderError, TickerNotFoundError
 from .providers.llm import LLMConfig, OpenAICompatibleClient
 from .providers.news import YahooNewsProvider
 from .providers.yahoo import YahooProvider
-from .service import AnalysisService
+from .service import AnalysisService, OverridesSavedError
 
 # What a Yahoo Finance symbol looks like: letters, digits, a dot (BRK.B) and
 # the caret of an index (^GSPC). The ticker travels to the Yahoo request, to
@@ -36,6 +39,28 @@ Ticker = Annotated[
         description="A Yahoo Finance symbol, for example AAPL, BRK.B or ^GSPC",
     ),
 ]
+
+LOGGER = logging.getLogger("wacc_lab.api")
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Send the log of the application to the standard output.
+
+    Without this the lines of the application end up in the logger of the
+    root, which has no handler of its own, and a request that takes four
+    minutes leaves no trace.
+    """
+    logger = logging.getLogger("wacc_lab")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)-7s %(name)s %(message)s")
+        )
+        logger.addHandler(handler)
+    # The lines are written by the handler of this logger and not by the one
+    # of the root, which would write them a second time.
+    logger.propagate = False
+    logger.setLevel(level.upper() if isinstance(level, str) else "INFO")
 
 
 def _without_infinities(value: object) -> object:
@@ -93,6 +118,7 @@ def build_service(settings: Settings | None = None) -> AnalysisService:
 
 def create_app(service: AnalysisService | None = None) -> FastAPI:
     settings = Settings.from_env()
+    configure_logging(settings.log_level)
     active_service = service or build_service(settings)
 
     app = FastAPI(
@@ -105,6 +131,38 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
     )
     app.state.service = active_service
     app.state.settings = settings
+
+    @app.middleware("http")
+    async def log_the_request(request: Request, call_next):
+        """Every request is logged with an id and how long it took.
+
+        The id comes in the header when the caller sends one, so that the
+        lines of a request can be found in the log of the model and of the
+        store. Without a log, a request that takes four minutes is a
+        mystery.
+        """
+        request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex[:12]
+        request.state.request_id = request_id
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception:
+            LOGGER.exception(
+                "%s %s failed after %.0fms", request.method, request.url.path,
+                (time.monotonic() - started) * 1000.0,
+            )
+            raise
+        elapsed = (time.monotonic() - started) * 1000.0
+        LOGGER.info(
+            "%s %s -> %s in %.0fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed,
+        )
+        response.headers["X-Request-Id"] = request_id
+        response.headers["X-Elapsed-Ms"] = f"{elapsed:.0f}"
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(
@@ -205,6 +263,10 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
     ) -> AnalysisResult:
         try:
             return active_service.set_overrides(ticker, overrides, use_llm=use_llm)
+        except OverridesSavedError as exc:
+            # The overrides are saved: the answer says so, so that the reader
+            # does not think that nothing happened.
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except TickerNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ProviderError as exc:

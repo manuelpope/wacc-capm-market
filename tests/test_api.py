@@ -40,7 +40,7 @@ SAMPLE = Fundamentals(
     fcf_ttm=500.0,
     net_income_ttm=200.0,
     revenue_ttm=2000.0,
-    fetched_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    fetched_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"),
     field_sources={
         "pretax_cost_of_debt": "yahoo",
         "tax_rate": "yahoo",
@@ -78,7 +78,7 @@ class FakeProvider:
         return self.fundamentals.model_copy(
             update={
                 "ticker": ticker.upper(),
-                "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "fetched_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
             }
         )
 

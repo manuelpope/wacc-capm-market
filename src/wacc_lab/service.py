@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +47,12 @@ DEFAULT_PROJECTION_YEARS = 5
 # the whole timeout of the model every time it is made.
 DEFAULT_ANALYST_FAILURE_TTL_SECONDS = 600.0
 
+LOGGER = logging.getLogger("wacc_lab.service")
+
+
+class OverridesSavedError(RuntimeError):
+    """The overrides were saved, but the analysis could not be computed."""
+
 
 class AnalysisService:
     def __init__(
@@ -81,14 +89,34 @@ class AnalysisService:
         self, ticker: str, refresh: bool = False, use_llm: bool = True
     ) -> AnalysisResult:
         symbol = ticker.strip().upper()
+        timings: dict[str, float] = {}
         with self._lock_for(symbol):
+            started = time.monotonic()
             fundamentals, status = self._snapshot(symbol, refresh)
+            timings["provider_ms"] = (time.monotonic() - started) * 1000.0
+
+            started = time.monotonic()
             news = self._news_step(symbol, refresh, use_llm, fundamentals.name)
+            timings["news_ms"] = (time.monotonic() - started) * 1000.0
+
             if use_llm and self.analyst is not None:
+                started = time.monotonic()
                 fundamentals = self._analyst_step(symbol, fundamentals, news)
+                timings["analyst_ms"] = (time.monotonic() - started) * 1000.0
+
+            started = time.monotonic()
             overrides = self.store.get_overrides(symbol)
             result = self._build(symbol, fundamentals, overrides, status, news)
+            timings["compute_ms"] = (time.monotonic() - started) * 1000.0
             result.cache.computed_at = utcnow_iso()
+            result.timings_ms = {key: round(value, 1) for key, value in timings.items()}
+            LOGGER.info(
+                "%s analysed (%s) in %.0fms: %s",
+                symbol,
+                status,
+                sum(timings.values()),
+                ", ".join(f"{key}={value:.0f}" for key, value in timings.items()),
+            )
             return result
 
     def _lock_for(self, symbol: str) -> threading.Lock:
@@ -105,7 +133,14 @@ class AnalysisService:
     ) -> AnalysisResult:
         symbol = ticker.strip().upper()
         self.store.save_overrides(symbol, overrides)
-        return self.analyze(symbol, use_llm=use_llm)
+        try:
+            return self.analyze(symbol, use_llm=use_llm)
+        except ProviderError as exc:
+            # The overrides are already saved. Saying only that the request
+            # failed would leave the reader thinking that nothing changed.
+            raise OverridesSavedError(
+                f"the overrides were saved, but the analysis could not be computed: {exc}"
+            ) from exc
 
     def clear_overrides(self, ticker: str, use_llm: bool = True) -> AnalysisResult:
         symbol = ticker.strip().upper()
@@ -416,6 +451,9 @@ class AnalysisService:
             "price": fundamentals.price,
             "net_income_ttm": fundamentals.net_income_ttm,
             "revenue_ttm": fundamentals.revenue_ttm,
+            "currency": fundamentals.currency,
+            "financial_currency": fundamentals.financial_currency,
+            "fx_rate": fundamentals.fx_rate,
         }
 
         return AnalysisResult(
@@ -423,6 +461,9 @@ class AnalysisService:
             name=fundamentals.name,
             sector=fundamentals.sector,
             currency=fundamentals.currency,
+            financial_currency=fundamentals.financial_currency,
+            fx_rate=fundamentals.fx_rate,
+            currency_mismatch=fundamentals.currency_mismatch,
             price=fundamentals.price,
             field_sources=fundamentals.field_sources,
             cache=CacheInfo(

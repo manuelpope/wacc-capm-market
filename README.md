@@ -84,6 +84,16 @@ Run the tests:
 
 The test suite never touches the network: the API tests inject a fake provider.
 
+There is one test that does, the end to end one: it starts the application as
+it is started in production, with Yahoo Finance and the model gateway, and
+walks the whole flow — pick a ticker, read the analysis, change an input, read
+the grid, put everything back. It is not part of the normal run, and it uses a
+database of its own so that it never touches yours:
+
+```bash
+WACC_LAB_E2E=1 .venv/bin/python -m pytest tests/test_e2e.py -q
+```
+
 ---
 
 ## The documentation
@@ -333,6 +343,15 @@ Configuration via environment variables:
 ```bash
 WACC_LAB_DB=/path/to/db.sqlite       # default: data/wacc_lab.db
 WACC_LAB_TTL_HOURS=24                # default: 24
+WACC_LAB_LOG_LEVEL=INFO              # DEBUG, INFO, WARNING or ERROR
+```
+
+The rules that govern the growth rate are configuration too, and every
+answer reports the ones that were applied:
+
+```bash
+WACC_LAB_GROWTH_CEILING=0.05          # the ceiling of the perpetual growth
+WACC_LAB_MAX_WACC_SPREAD=0.03         # the minimum distance between the WACC and g
 ```
 
 The analyst model takes its configuration the same way:

@@ -227,6 +227,8 @@ class Settings:
     # policy produced the number.
     growth_ceiling: float = DEFAULT_GROWTH_CEILING
     max_wacc_spread: float = DEFAULT_MAX_WACC_SPREAD
+    # How much the application says about what it is doing.
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -237,6 +239,7 @@ class Settings:
         news_limit = _int_env("WACC_LAB_NEWS_LIMIT", 8, 1, 50)
         growth_ceiling = _float_env("WACC_LAB_GROWTH_CEILING", DEFAULT_GROWTH_CEILING)
         max_wacc_spread = _float_env("WACC_LAB_MAX_WACC_SPREAD", DEFAULT_MAX_WACC_SPREAD)
+        log_level = os.environ.get("WACC_LAB_LOG_LEVEL", "INFO").strip().upper() or "INFO"
         return cls(
             db_path=db_path,
             ttl_hours=ttl_hours,
@@ -246,4 +249,5 @@ class Settings:
             env_file=env_file_path(),
             growth_ceiling=max(0.0, min(growth_ceiling, 0.5)),
             max_wacc_spread=max(0.0, min(max_wacc_spread, 0.5)),
+            log_level=log_level,
         )
