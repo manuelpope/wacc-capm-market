@@ -356,10 +356,17 @@ function render(analysis) {
   document.getElementById("results").classList.remove("hidden");
 
   setText("company-name", analysis.name);
-  setText(
-    "company-meta",
-    [analysis.ticker, analysis.sector, analysis.currency].filter(Boolean).join(" · ")
-  );
+  // The currency of the accounts is shown when it is not the currency of
+  // the quote: an American depository receipt of a European company is
+  // quoted in dollars and its accounts are in euros.
+  const currencies = [analysis.ticker, analysis.sector, analysis.currency];
+  if (
+    analysis.financial_currency &&
+    analysis.financial_currency !== analysis.currency
+  ) {
+    currencies.push(`${analysis.financial_currency} accounts`);
+  }
+  setText("company-meta", currencies.filter(Boolean).join(" · "));
   setText("headline-wacc", pct(wacc.wacc));
   setText("headline-growth", pct(growth.growth));
   setText(

@@ -80,6 +80,10 @@ T10 | S11 | inline | done | second review: interface script, engine edge cases, 
 T11 | S11 | inline | done | third review: unbounded grid parameters, hostile payloads, provider fragility, interface races
 T12 | S6 | inline | done | the HTML wiki in docs/, served at /wiki, with tests that keep it honest
 T13 | S12 | inline | done | the env file loader and its aliases, the gitignore, the Dockerfile and the compose file
+T14 | S11 | inline | done | fourth review: the guards of the input and of the answer, the numbers that leave the range of a float
+T15 | S11 | inline | done | fourth review: the request path never gets stuck, the deadline of the model, one flight per ticker
+T16 | S10 | inline | done | fourth review: the currency of the accounts, the sign of the capex, the rules of g
+T17 | S6 | inline | done | fourth review: the schema of the base, the log, the end to end test
 
 ## Log
 
@@ -194,3 +198,12 @@ L26 (2026-11-25): The app now takes its env file, and the secret in it is kept o
 Two things the gateway said that changed the code. `reasoning_effort: "none"` is rejected by a model that always thinks, so the effort became configurable and `omit` leaves the field out of the request. And the account the request is billed to travels as the `user` field of the body, which the OpenAI-compatible API defines.
 
 The suite is 172 tests, all green.
+
+L27 (2026-12-07): Fourth review pass, on the robustness of the product and not on its features. Thirty findings, twenty four of them kept once the ones that only matter on a shared network were set aside: the tool is for local use, so the authentication, the rate limit and the headers of security are not defects here. Four increments, each one with its tests:
+
+1. **No answer breaks any more.** The numbers a user can type are inside a range, so a horizon of a billion years is a 422 and not a 500; a number that is not finite is left out of the answer and reported, instead of coming back as a null that nobody noticed; the store opens a database in a directory that did not exist; the grid is bounded by the size of the reply; and a ticker that is not a Yahoo symbol is refused before it reaches the provider or the prompt of the model.
+2. **The server never gets stuck.** The timeout of the model is the deadline of the whole call and not the timeout of each of the three payloads it tries; a failure of the model is remembered for a while instead of being paid again on every request; the requests for the same ticker wait for each other instead of downloading it several times at once; the health endpoint is asynchronous and never waits for the pool the analyses use; the short names of the gateway are read from the env file only, so that a variable called `model` in the shell of the host is not the gateway.
+3. **The number is the right one.** The accounts of a company are not always in the currency of its quote: the figures of an American depository receipt are converted with the exchange rate of the day, and when no rate can be found the value per share is not reported at all. The capital expenditure is subtracted whatever sign Yahoo gives it. A discount rate that is not positive is refused. The rules that govern the growth rate are configurable and reported in every answer, and a manual growth rate that contradicts the fundamentals says so. The provider of Yahoo, which had no test at all, now has twelve.
+4. **The base keeps up and the flow is tested.** The database carries the version of its schema and is brought forward when it is opened. The overrides and the estimates of the model are validated when they are read. The application says what it does: every request is logged with an identifier and every answer carries the time of each stage. And there is an end to end test, against the real Yahoo Finance and the real model, that walks the whole flow on a database of its own.
+
+The suite is 248 tests, 239 of them offline and 9 of them end to end. The end to end run is the one that matters: it starts the application as it is started in production and walks the flow — pick a ticker, read the analysis, change an input, read the grid, put everything back — against the real data.
