@@ -336,6 +336,7 @@ class AnalystExtractor:
         fundamentals: Fundamentals | None,
         numbers: dict[str, object],
         news: list[NewsItem] | None = None,
+        warnings: list[str] | None = None,
     ) -> list[ReviewNote]:
         """What does not hold together in this answer.
 
@@ -344,7 +345,9 @@ class AnalystExtractor:
         anything: it does not get a calculator, and it is told not to
         invent a number.
         """
-        prompt = self._build_review_prompt(ticker, fundamentals, numbers, news or [])
+        prompt = self._build_review_prompt(
+            ticker, fundamentals, numbers, news or [], warnings or []
+        )
         try:
             raw = self.client.complete(prompt, system=SYSTEM_PROMPT)
         except Exception:
@@ -417,6 +420,7 @@ class AnalystExtractor:
         fundamentals: Fundamentals | None,
         numbers: dict[str, object],
         news: list[NewsItem],
+        warnings: list[str] | None = None,
     ) -> str:
         lines = [
             "You are reading a valuation that has already been computed.",
@@ -429,6 +433,14 @@ class AnalystExtractor:
             if fundamentals.sector:
                 lines.append(f"Sector: {fundamentals.sector}")
         lines.extend(["", "The computed numbers:", *self._number_lines(numbers)])
+        if warnings:
+            lines.extend(
+                [
+                    "",
+                    "What the application has already noticed:",
+                    *warnings,
+                ]
+            )
         lines.extend(
             [
                 "",
@@ -448,6 +460,9 @@ class AnalystExtractor:
                 "- Answer with JSON only, no prose.",
                 "- Only use the numbers above. Do not compute anything and do not "
                 "invent a number.",
+                "- Do not spend an issue on something the application has already "
+                "noticed, but do say so when you think the application is wrong "
+                "about one of them.",
                 "- Point out what does not hold together: a discount rate that is "
                 "out of line with the risk of the company, a growth rate that the "
                 "fundamentals contradict, a terminal value that carries the whole "

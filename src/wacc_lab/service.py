@@ -335,7 +335,11 @@ class AnalysisService:
         if cached is not None:
             return cached
         notes = self.analyst.review(
-            symbol, fundamentals, self._review_numbers(result), news
+            symbol,
+            fundamentals,
+            self._review_numbers(result),
+            news,
+            warnings=result.warnings,
         )
         reviewed = [
             ReviewNoteModel(
