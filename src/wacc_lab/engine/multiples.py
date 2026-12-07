@@ -202,7 +202,7 @@ def compute_multiples(
 
     # The comparables themselves can disagree, and that is worth saying even
     # when only one multiple could be applied.
-    for multiple, median in medians.items():
+    for multiple in medians:
         values = [
             getattr(peer, multiple)
             for peer in peers

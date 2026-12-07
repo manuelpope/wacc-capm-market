@@ -32,37 +32,37 @@ class FakeLLM:
 
 
 def fundamentals(**overrides) -> Fundamentals:
-    base = dict(
-        ticker="AAPL",
-        name="Apple Inc.",
-        sector="Technology",
-        currency="USD",
-        price=200.0,
-        market_cap=3_000_000_000_000.0,
-        shares_outstanding=15_000_000_000.0,
-        total_debt=80_000_000_000.0,
-        cash=50_000_000_000.0,
-        net_debt=30_000_000_000.0,
-        equity_book=60_000_000_000.0,
-        risk_free_rate=0.05,
-        beta=1.1,
-        beta_source="yahoo",
-        pretax_cost_of_debt=0.066,
-        tax_rate=0.17,
-        roe=1.2,
-        retention_ratio=0.88,
-        fcf_ttm=130_000_000_000.0,
-        net_income_ttm=95_000_000_000.0,
-        revenue_ttm=480_000_000_000.0,
-        fetched_at="2026-11-18T12:00:00+00:00",
-        field_sources={
+    base = {
+        "ticker": "AAPL",
+        "name": "Apple Inc.",
+        "sector": "Technology",
+        "currency": "USD",
+        "price": 200.0,
+        "market_cap": 3_000_000_000_000.0,
+        "shares_outstanding": 15_000_000_000.0,
+        "total_debt": 80_000_000_000.0,
+        "cash": 50_000_000_000.0,
+        "net_debt": 30_000_000_000.0,
+        "equity_book": 60_000_000_000.0,
+        "risk_free_rate": 0.05,
+        "beta": 1.1,
+        "beta_source": "yahoo",
+        "pretax_cost_of_debt": 0.066,
+        "tax_rate": 0.17,
+        "roe": 1.2,
+        "retention_ratio": 0.88,
+        "fcf_ttm": 130_000_000_000.0,
+        "net_income_ttm": 95_000_000_000.0,
+        "revenue_ttm": 480_000_000_000.0,
+        "fetched_at": "2026-11-18T12:00:00+00:00",
+        "field_sources": {
             "pretax_cost_of_debt": "yahoo",
             "tax_rate": "yahoo",
             "roe": "yahoo",
             "retention_ratio": "yahoo",
             "fcf_ttm": "yahoo",
         },
-    )
+    }
     base.update(overrides)
     return Fundamentals(**base)
 
