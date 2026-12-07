@@ -21,17 +21,14 @@ from datetime import datetime, timezone
 import pandas as pd
 import yfinance as yf
 
-from ..engine.normalization import DEFAULT_HORIZON_YEARS, normalized_average
+from ..engine.normalization import normalized_average
 from ..models import Fundamentals
+from ..policy import Policy
 from .base import ProviderError, TickerNotFoundError
 
 RISK_FREE_TICKER = "^TNX"
 MARKET_TICKER = "^GSPC"
 
-DEFAULT_RISK_FREE_RATE = 0.04
-DEFAULT_TAX_RATE = 0.21
-COST_OF_DEBT_SPREAD = 0.015
-DEFAULT_BETA = 1.0
 
 
 class TTLCache:
@@ -177,9 +174,18 @@ def _ttm(series: pd.Series | None, periods: int = 4) -> tuple[float | None, int]
 
 
 class YahooProvider:
-    """Fetches fundamentals for a ticker from Yahoo Finance."""
+    """Fetches fundamentals for a ticker from Yahoo Finance.
+
+    The rules of the business that belong to the provider — the horizon of
+    the normalized cash flow, the values used when Yahoo has nothing — come
+    from the policy, so that they are the same ones the rest of the
+    application uses.
+    """
 
     provider_name = "yahoo"
+
+    def __init__(self, policy: Policy | None = None) -> None:
+        self.policy = policy or Policy()
 
     def fetch(self, ticker: str, use_llm: bool = True) -> Fundamentals:
         symbol = ticker.strip().upper()
@@ -279,7 +285,7 @@ class YahooProvider:
         if annual_fcf_row is not None:
             annual_series = [_to_float(value) for value in annual_fcf_row.iloc[::-1]]
         fcf_normalized, fcf_years = normalized_average(
-            annual_series, years=DEFAULT_HORIZON_YEARS
+            annual_series, years=self.policy.normalization_years
         )
         if fcf_normalized is None:
             # No annual series: the trailing twelve months are the base.
@@ -449,8 +455,7 @@ class YahooProvider:
             return False
         return history is not None and not history.empty
 
-    @staticmethod
-    def _risk_free_rate() -> tuple[float | None, str | None]:
+    def _risk_free_rate(self) -> tuple[float | None, str | None]:
         # The yield is the same for every company of the morning, so it is
         # read once and kept for a while.
         cached = SHARED_NUMBERS.get("risk_free_rate")
@@ -475,8 +480,7 @@ class YahooProvider:
         SHARED_NUMBERS.set("risk_free_rate", rate)
         return rate, None
 
-    @staticmethod
-    def _beta(symbol: str, info: dict) -> tuple[float, str]:
+    def _beta(self, symbol: str, info: dict) -> tuple[float, str]:
         reported = _to_float(info.get("beta"))
         if reported is not None and reported > 0:
             return reported, "yahoo"
@@ -492,35 +496,35 @@ class YahooProvider:
                 auto_adjust=True,
             )
         except Exception:
-            return DEFAULT_BETA, "unavailable"
+            return self.policy.default_beta, "unavailable"
         if frame is None or frame.empty:
-            return DEFAULT_BETA, "unavailable"
+            return self.policy.default_beta, "unavailable"
         try:
             closes = frame["Close"].dropna()
             returns = closes.pct_change().dropna()
             if not isinstance(returns, pd.DataFrame) or returns.shape[1] < 2:
-                return DEFAULT_BETA, "unavailable"
+                return self.policy.default_beta, "unavailable"
             columns = list(returns.columns)
             # Both series are picked by name: the order of the columns of a
             # multi-ticker download is not guaranteed, and a beta against the
             # wrong column is worse than no beta at all.
             if symbol not in columns or MARKET_TICKER not in columns:
-                return DEFAULT_BETA, "unavailable"
+                return self.policy.default_beta, "unavailable"
             market = returns[MARKET_TICKER]
             asset = returns[symbol]
             variance = float(market.var())
             if variance <= 0:
-                return DEFAULT_BETA, "unavailable"
+                return self.policy.default_beta, "unavailable"
             beta = float(asset.cov(market) / variance)
         except Exception:
-            return DEFAULT_BETA, "unavailable"
+            return self.policy.default_beta, "unavailable"
         if not math.isfinite(beta) or beta <= 0:
-            return DEFAULT_BETA, "unavailable"
+            return self.policy.default_beta, "unavailable"
         SHARED_NUMBERS.set(f"beta:{symbol}", beta)
         return beta, "computed_vs_^GSPC"
 
-    @staticmethod
     def _tax_rate(
+        self,
         tax_ttm: float | None,
         pretax_ttm: float | None,
         info: dict,
@@ -536,10 +540,10 @@ class YahooProvider:
         warnings.append(
             "[tax_rate] the effective tax rate could not be read, 21.0% was used as a default"
         )
-        return DEFAULT_TAX_RATE, "default"
+        return self.policy.default_tax_rate, "default"
 
-    @staticmethod
     def _cost_of_debt(
+        self,
         interest_ttm: float | None,
         total_debt: float | None,
         risk_free_rate: float | None,
@@ -547,12 +551,16 @@ class YahooProvider:
     ) -> tuple[float, str]:
         if interest_ttm and total_debt and total_debt > 0 and interest_ttm > 0:
             return interest_ttm / total_debt, "yahoo"
-        base = risk_free_rate if risk_free_rate is not None else DEFAULT_RISK_FREE_RATE
+        base = (
+            risk_free_rate
+            if risk_free_rate is not None
+            else self.policy.default_risk_free_rate
+        )
         warnings.append(
             "[pretax_cost_of_debt] interest expense is unavailable, the cost of debt was "
             "estimated as the risk-free rate plus 1.5%"
         )
-        return base + COST_OF_DEBT_SPREAD, "estimated_rf_plus_spread"
+        return base + self.policy.default_cost_of_debt_spread, "estimated_rf_plus_spread"
 
     @staticmethod
     def _roe(

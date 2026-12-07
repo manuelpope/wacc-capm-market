@@ -834,3 +834,16 @@ def test_a_manual_growth_rate_that_agrees_with_the_fundamentals_is_quiet(client)
 
     body = response.json()
     assert not any("fundamentals imply" in warning for warning in body["warnings"])
+
+
+def test_the_policy_is_reported_in_every_answer(client):
+    test_client, _ = client
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    # The rules of the business that produced the answer travel with it.
+    assert body["policy"]["equity_risk_premium"] == 0.05
+    assert body["policy"]["growth_ceiling"] == 0.05
+    assert body["policy"]["max_wacc_spread"] == 0.03
+    assert body["policy"]["projection_years"] == 5
+    assert body["policy"]["normalization_years"] == 3

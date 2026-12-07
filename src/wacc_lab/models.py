@@ -230,6 +230,10 @@ class AnalysisResult(BaseModel):
     # How long each stage of the answer took. It is the difference between
     # a slow model and a slow download.
     timings_ms: dict[str, float] = Field(default_factory=dict)
+    # The rules of the business that produced the answer: the premium of
+    # the market, the ceiling of the growth, the horizons and the values
+    # that were used when the provider could not supply one.
+    policy: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _no_number_is_not_finite(self) -> AnalysisResult:

@@ -155,6 +155,13 @@
       that were applied, so the reader knows which policy produced the number.
     </p>
 
+    <p>
+      The same is true of the rest of the rules: the premium of the market,
+      the horizons, and the values used when the provider cannot supply one
+      live in <code>src/wacc_lab/policy.py</code>, are read from the
+      environment, and travel with every answer under <code>policy</code>.
+    </p>
+
     <div class="note info">
       <span class="label">What the caps did in practice</span>
       <p>

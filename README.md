@@ -346,12 +346,22 @@ WACC_LAB_TTL_HOURS=24                # default: 24
 WACC_LAB_LOG_LEVEL=INFO              # DEBUG, INFO, WARNING or ERROR
 ```
 
-The rules that govern the growth rate are configuration too, and every
-answer reports the ones that were applied:
+The rules of the business live in one place (`src/wacc_lab/policy.py`) and
+every answer reports the ones that were applied, so the reader knows which
+policy produced the number:
 
 ```bash
-WACC_LAB_GROWTH_CEILING=0.05          # the ceiling of the perpetual growth
-WACC_LAB_MAX_WACC_SPREAD=0.03         # the minimum distance between the WACC and g
+WACC_LAB_EQUITY_RISK_PREMIUM=0.05      # the premium of the market over the risk-free rate
+WACC_LAB_GROWTH_CEILING=0.05           # the ceiling of the perpetual growth
+WACC_LAB_MAX_WACC_SPREAD=0.03          # the minimum distance between the WACC and g
+WACC_LAB_NORMALIZATION_YEARS=3         # the years the base cash flow is the average of
+WACC_LAB_PROJECTION_YEARS=5            # the years the cash flow is projected for
+WACC_LAB_DEFAULT_TAX_RATE=0.21         # when the provider has no tax rate
+WACC_LAB_DEFAULT_RISK_FREE_RATE=0.04   # when the 10-year yield cannot be read
+WACC_LAB_COST_OF_DEBT_SPREAD=0.015     # when the cost of debt cannot be computed
+WACC_LAB_DEFAULT_BETA=1.0              # when no beta can be read or computed
+WACC_LAB_TERMINAL_VALUE_SHARE_LIMIT=0.85   # above this, the result lives on the perpetuity
+WACC_LAB_EXTREME_UPSIDE_LIMIT=5.0      # above this, the answer is more sensitive than the price
 ```
 
 The analyst model takes its configuration the same way:

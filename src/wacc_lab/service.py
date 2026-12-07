@@ -10,16 +10,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .db import Store, utcnow_iso
-from .engine.growth import (
-    DEFAULT_GROWTH_CEILING,
-    DEFAULT_MAX_WACC_SPREAD,
-    GrowthInputs,
-    apply_growth_caps,
-    compute_growth,
-)
+from .engine.growth import GrowthInputs, apply_growth_caps, compute_growth
 from .engine.sensitivity import DEFAULT_SPAN, DEFAULT_STEP, compute_sensitivity
 from .engine.valuation import ValuationInputs, compute_valuation
-from .engine.wacc import DEFAULT_EQUITY_RISK_PREMIUM, WaccInputs, compute_wacc
+from .engine.wacc import WaccInputs, compute_wacc
 from .models import (
     SNAPSHOT_SCHEMA_VERSION,
     AnalysisResult,
@@ -33,14 +27,11 @@ from .models import (
     ValuationBreakdown,
     WaccBreakdown,
 )
+from .policy import Policy
 from .providers.analyst import AnalystEstimate, AnalystExtractor, missing_gaps
 from .providers.base import FundamentalsProvider, ProviderError
 from .providers.news import NewsProvider
 
-DEFAULT_TAX_RATE = 0.21
-DEFAULT_RISK_FREE_RATE = 0.04
-DEFAULT_COST_OF_DEBT_SPREAD = 0.015
-DEFAULT_PROJECTION_YEARS = 5
 # How long a failure of the analyst model is remembered before it is asked
 # again. The failure is not cached forever, so a model that comes back is
 # used again; it is not forgotten at once either, so a request does not pay
@@ -65,8 +56,7 @@ class AnalysisService:
         news_ttl_hours: float = 6.0,
         news_limit: int = 8,
         analyst_failure_ttl_seconds: float = DEFAULT_ANALYST_FAILURE_TTL_SECONDS,
-        growth_ceiling: float = DEFAULT_GROWTH_CEILING,
-        max_wacc_spread: float = DEFAULT_MAX_WACC_SPREAD,
+        policy: Policy | None = None,
     ) -> None:
         self.store = store
         self.provider = provider
@@ -76,8 +66,10 @@ class AnalysisService:
         self.news_ttl_hours = news_ttl_hours
         self.news_limit = news_limit
         self.analyst_failure_ttl_seconds = analyst_failure_ttl_seconds
-        self.growth_ceiling = growth_ceiling
-        self.max_wacc_spread = max_wacc_spread
+        # The rules of the business: the premium of the market, the ceiling
+        # of the growth, the horizons and the values used when the provider
+        # cannot supply one.
+        self.policy = policy or Policy()
         # One lock per ticker: the requests that ask for the same company
         # wait for each other instead of downloading it and asking the model
         # several times at once.
@@ -370,7 +362,7 @@ class AnalysisService:
         risk_free_rate = self._resolve(
             active.risk_free_rate,
             fundamentals.risk_free_rate,
-            DEFAULT_RISK_FREE_RATE,
+            self.policy.default_risk_free_rate,
             "the risk-free rate was not available, 4.0% was used",
             warnings,
         )
@@ -383,22 +375,22 @@ class AnalysisService:
         )
         equity_risk_premium = self._resolve(
             active.equity_risk_premium,
-            DEFAULT_EQUITY_RISK_PREMIUM,
-            DEFAULT_EQUITY_RISK_PREMIUM,
+            self.policy.equity_risk_premium,
+            self.policy.equity_risk_premium,
             "",
             warnings,
         )
         pretax_cost_of_debt = self._resolve(
             active.pretax_cost_of_debt,
             fundamentals.pretax_cost_of_debt,
-            risk_free_rate + DEFAULT_COST_OF_DEBT_SPREAD,
+            risk_free_rate + self.policy.default_cost_of_debt_spread,
             "the cost of debt was not available, the risk-free rate plus 1.5% was used",
             warnings,
         )
         tax_rate = self._resolve(
             active.tax_rate,
             fundamentals.tax_rate,
-            DEFAULT_TAX_RATE,
+            self.policy.default_tax_rate,
             "the tax rate was not available, 21.0% was used",
             warnings,
         )
@@ -486,6 +478,7 @@ class AnalysisService:
             valuation=valuation,
             news=news or [],
             warnings=warnings,
+            policy=self.policy.as_dict(),
         )
 
     @staticmethod
@@ -516,6 +509,14 @@ class AnalysisService:
 
         debt = fundamentals.total_debt or 0.0
         equity = fundamentals.market_cap or fundamentals.equity_book
+        if fundamentals.market_cap is None and fundamentals.equity_book:
+            # The weights of the capital structure are market values on both
+            # sides. The equity has no market value here, so the book value
+            # is used and the answer says so.
+            warnings.append(
+                "the market value of the equity is unavailable, the book value was "
+                "used for the capital structure"
+            )
         if not equity or equity <= 0:
             if debt > 0:
                 warnings.append(
@@ -540,12 +541,12 @@ class AnalysisService:
         ceiling = (
             overrides.growth_ceiling
             if overrides.growth_ceiling is not None
-            else self.growth_ceiling
+            else self.policy.growth_ceiling
         )
         min_spread = (
             overrides.max_wacc_spread
             if overrides.max_wacc_spread is not None
-            else self.max_wacc_spread
+            else self.policy.max_wacc_spread
         )
         if overrides.growth_rate is not None:
             manual = overrides.growth_rate
@@ -602,8 +603,8 @@ class AnalysisService:
             return None
         return roe * retention
 
-    @staticmethod
     def _valuation(
+        self,
         fundamentals: Fundamentals,
         overrides: Overrides,
         wacc: float,
@@ -640,7 +641,7 @@ class AnalysisService:
                     f"({fundamentals.fcf_ttm:,.0f}), the valuation uses the normalized one."
                     f"{extreme}"
                 )
-        years = overrides.projection_years or DEFAULT_PROJECTION_YEARS
+        years = overrides.projection_years or self.policy.projection_years
         if base_fcf is None:
             warnings.append(
                 "free cash flow is unavailable, the valuation was not computed"
@@ -656,7 +657,9 @@ class AnalysisService:
                     net_debt=fundamentals.net_debt,
                     shares_outstanding=fundamentals.shares_outstanding or 0.0,
                     current_price=fundamentals.price,
-                )
+                ),
+                terminal_value_share_limit=self.policy.terminal_value_share_limit,
+                extreme_upside_limit=self.policy.extreme_upside_limit,
             )
         except (OverflowError, ZeroDivisionError):
             # An overflow is not a wrong answer, it is the absence of one: the

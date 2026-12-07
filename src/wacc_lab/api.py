@@ -84,7 +84,7 @@ def _without_infinities(value: object) -> object:
 def build_service(settings: Settings | None = None) -> AnalysisService:
     settings = settings or Settings.from_env()
     store = Store(settings.db_path)
-    provider = YahooProvider()
+    provider = YahooProvider(policy=settings.policy)
 
     analyst: AnalystExtractor | None = None
     if settings.llm.enabled:
@@ -111,8 +111,7 @@ def build_service(settings: Settings | None = None) -> AnalysisService:
         news_provider=YahooNewsProvider(),
         news_ttl_hours=settings.news_ttl_hours,
         news_limit=settings.news_limit,
-        growth_ceiling=settings.growth_ceiling,
-        max_wacc_spread=settings.max_wacc_spread,
+        policy=settings.policy,
     )
 
 

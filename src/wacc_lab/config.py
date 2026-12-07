@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import dotenv_values, load_dotenv
 
-from .engine.growth import DEFAULT_GROWTH_CEILING, DEFAULT_MAX_WACC_SPREAD
+from .policy import Policy
 
 
 def _float_env(name: str, fallback: float) -> float:
@@ -222,11 +222,8 @@ class Settings:
     news_limit: int = 8
     llm: LLMSettings = LLMSettings()
     env_file: Path | None = None
-    # The rules that govern the growth rate. They are the policy of the tool
-    # and they are reported in every answer, so that the reader knows which
-    # policy produced the number.
-    growth_ceiling: float = DEFAULT_GROWTH_CEILING
-    max_wacc_spread: float = DEFAULT_MAX_WACC_SPREAD
+    # The rules of the business, in one place.
+    policy: Policy = field(default_factory=Policy)
     # How much the application says about what it is doing.
     log_level: str = "INFO"
 
@@ -237,8 +234,6 @@ class Settings:
         ttl_hours = _float_env("WACC_LAB_TTL_HOURS", DEFAULT_TTL_HOURS)
         news_ttl_hours = _float_env("WACC_LAB_NEWS_TTL_HOURS", 6.0)
         news_limit = _int_env("WACC_LAB_NEWS_LIMIT", 8, 1, 50)
-        growth_ceiling = _float_env("WACC_LAB_GROWTH_CEILING", DEFAULT_GROWTH_CEILING)
-        max_wacc_spread = _float_env("WACC_LAB_MAX_WACC_SPREAD", DEFAULT_MAX_WACC_SPREAD)
         log_level = os.environ.get("WACC_LAB_LOG_LEVEL", "INFO").strip().upper() or "INFO"
         return cls(
             db_path=db_path,
@@ -247,7 +242,6 @@ class Settings:
             news_limit=news_limit,
             llm=LLMSettings.from_env(),
             env_file=env_file_path(),
-            growth_ceiling=max(0.0, min(growth_ceiling, 0.5)),
-            max_wacc_spread=max(0.0, min(max_wacc_spread, 0.5)),
+            policy=Policy.from_env(),
             log_level=log_level,
         )
