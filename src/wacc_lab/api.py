@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import time
+import uuid
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
@@ -18,7 +22,44 @@ from .providers.base import ProviderError, TickerNotFoundError
 from .providers.llm import LLMConfig, OpenAICompatibleClient
 from .providers.news import YahooNewsProvider
 from .providers.yahoo import YahooProvider
-from .service import AnalysisService
+from .service import AnalysisService, OverridesSavedError
+
+# What a Yahoo Finance symbol looks like: letters, digits, a dot (BRK.B) and
+# the caret of an index (^GSPC). The ticker travels to the Yahoo request, to
+# the SQL query (parameterized, so it is safe there) and to the prompt of the
+# analyst model, where a symbol that carries an instruction would be an
+# injection. A pattern keeps the three of them honest. Lower case is allowed
+# because the symbol is uppercased before it is used.
+TICKER_PATTERN = r"^[A-Za-z0-9.\-^]{1,15}$"
+Ticker = Annotated[
+    str,
+    Path(
+        pattern=TICKER_PATTERN,
+        description="A Yahoo Finance symbol, for example AAPL, BRK.B or ^GSPC",
+    ),
+]
+
+LOGGER = logging.getLogger("wacc_lab.api")
+
+
+def configure_logging(level: str = "INFO") -> None:
+    """Send the log of the application to the standard output.
+
+    Without this the lines of the application end up in the logger of the
+    root, which has no handler of its own, and a request that takes four
+    minutes leaves no trace.
+    """
+    logger = logging.getLogger("wacc_lab")
+    if not logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)-7s %(name)s %(message)s")
+        )
+        logger.addHandler(handler)
+    # The lines are written by the handler of this logger and not by the one
+    # of the root, which would write them a second time.
+    logger.propagate = False
+    logger.setLevel(level.upper() if isinstance(level, str) else "INFO")
 
 
 def _without_infinities(value: object) -> object:
@@ -42,7 +83,7 @@ def _without_infinities(value: object) -> object:
 def build_service(settings: Settings | None = None) -> AnalysisService:
     settings = settings or Settings.from_env()
     store = Store(settings.db_path)
-    provider = YahooProvider()
+    provider = YahooProvider(policy=settings.policy)
 
     analyst: AnalystExtractor | None = None
     if settings.llm.enabled:
@@ -69,11 +110,13 @@ def build_service(settings: Settings | None = None) -> AnalysisService:
         news_provider=YahooNewsProvider(),
         news_ttl_hours=settings.news_ttl_hours,
         news_limit=settings.news_limit,
+        policy=settings.policy,
     )
 
 
 def create_app(service: AnalysisService | None = None) -> FastAPI:
     settings = Settings.from_env()
+    configure_logging(settings.log_level)
     active_service = service or build_service(settings)
 
     app = FastAPI(
@@ -87,6 +130,38 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
     app.state.service = active_service
     app.state.settings = settings
 
+    @app.middleware("http")
+    async def log_the_request(request: Request, call_next):
+        """Every request is logged with an id and how long it took.
+
+        The id comes in the header when the caller sends one, so that the
+        lines of a request can be found in the log of the model and of the
+        store. Without a log, a request that takes four minutes is a
+        mystery.
+        """
+        request_id = request.headers.get("X-Request-Id") or uuid.uuid4().hex[:12]
+        request.state.request_id = request_id
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception:
+            LOGGER.exception(
+                "%s %s failed after %.0fms", request.method, request.url.path,
+                (time.monotonic() - started) * 1000.0,
+            )
+            raise
+        elapsed = (time.monotonic() - started) * 1000.0
+        LOGGER.info(
+            "%s %s -> %s in %.0fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            elapsed,
+        )
+        response.headers["X-Request-Id"] = request_id
+        response.headers["X-Elapsed-Ms"] = f"{elapsed:.0f}"
+        return response
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(
         request: Request, exc: RequestValidationError
@@ -97,7 +172,16 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
         )
 
     @app.get("/api/health")
-    def health() -> dict[str, object]:
+    async def health() -> dict[str, object]:
+        """The state of the service, in a route that never waits.
+
+        The endpoint is asynchronous on purpose: a synchronous route runs in
+        the threadpool, the same pool the analysis requests use, and a pool
+        full of slow answers is a pool that cannot answer the health check
+        either. The container then believes the app is broken and restarts
+        it. An asynchronous route runs on the event loop, which is never
+        blocked by the work of the pool.
+        """
         analyst = active_service.analyst
         return {
             "status": "ok",
@@ -127,7 +211,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
 
     @app.get("/api/analysis/{ticker}", response_model=AnalysisResult)
     def analysis(
-        ticker: str,
+        ticker: Ticker,
         refresh: bool = Query(default=False, description="Recompute from Yahoo"),
         use_llm: bool = Query(
             default=True, description="Let the analyst model fill the missing inputs"
@@ -144,7 +228,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
         "/api/analysis/{ticker}/sensitivity", response_model=SensitivityGridModel
     )
     def sensitivity(
-        ticker: str,
+        ticker: Ticker,
         span: float = Query(
             default=0.02,
             ge=0.001,
@@ -173,17 +257,21 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
 
     @app.post("/api/analysis/{ticker}/overrides", response_model=AnalysisResult)
     def set_overrides(
-        ticker: str, overrides: Overrides, use_llm: bool = Query(default=True)
+        ticker: Ticker, overrides: Overrides, use_llm: bool = Query(default=True)
     ) -> AnalysisResult:
         try:
             return active_service.set_overrides(ticker, overrides, use_llm=use_llm)
+        except OverridesSavedError as exc:
+            # The overrides are saved: the answer says so, so that the reader
+            # does not think that nothing happened.
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except TickerNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ProviderError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.delete("/api/analysis/{ticker}/overrides", response_model=AnalysisResult)
-    def clear_overrides(ticker: str, use_llm: bool = Query(default=True)) -> AnalysisResult:
+    def clear_overrides(ticker: Ticker, use_llm: bool = Query(default=True)) -> AnalysisResult:
         try:
             return active_service.clear_overrides(ticker, use_llm=use_llm)
         except TickerNotFoundError as exc:

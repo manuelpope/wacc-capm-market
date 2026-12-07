@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import os
 
 import pytest
 
 from wacc_lab.config import (
+    DEFAULT_TTL_HOURS,
     REASONING_EFFORT_OMIT,
     LLMSettings,
     Settings,
@@ -188,3 +190,49 @@ def test_the_env_file_is_reported(env_file):
 
     assert settings.env_file == env_file
     assert settings.ttl_hours == 1.0
+
+
+def test_the_short_names_are_not_read_from_the_shell(env_file, monkeypatch):
+    # The short names are generic on purpose, in the credentials file of the
+    # gateway. A variable called "model" or "user" in the shell of the host
+    # is not the gateway, so the shell is not read for them.
+    env_file.write_text("model=the-model-of-the-file\n", encoding="utf-8")
+    monkeypatch.setenv("model", "a-model-of-the-shell")
+    os.environ.pop("WACC_LAB_LLM_MODEL", None)
+
+    llm = LLMSettings.from_env()
+
+    assert llm.model == "the-model-of-the-file"
+
+
+def test_a_number_of_the_environment_that_is_not_finite_is_ignored(monkeypatch):
+    # An infinity in the TTL made the health endpoint answer with an error,
+    # and an infinity in the timeout of the model would have made every
+    # request wait forever.
+    monkeypatch.setenv("WACC_LAB_TTL_HOURS", "inf")
+    monkeypatch.setenv("WACC_LAB_NEWS_TTL_HOURS", "nan")
+    monkeypatch.setenv("WACC_LAB_LLM_TIMEOUT", "inf")
+
+    settings = Settings.from_env()
+
+    assert math.isfinite(settings.ttl_hours)
+    assert math.isfinite(settings.news_ttl_hours)
+    assert math.isfinite(settings.llm.timeout)
+
+
+def test_a_number_of_the_environment_that_is_not_a_number_is_ignored(monkeypatch):
+    monkeypatch.setenv("WACC_LAB_TTL_HOURS", "twenty four")
+    monkeypatch.setenv("WACC_LAB_NEWS_LIMIT", "many")
+
+    settings = Settings.from_env()
+
+    assert settings.ttl_hours == DEFAULT_TTL_HOURS
+    assert settings.news_limit == 8
+
+
+def test_the_limit_of_the_news_is_inside_a_range(monkeypatch):
+    monkeypatch.setenv("WACC_LAB_NEWS_LIMIT", "100000")
+
+    settings = Settings.from_env()
+
+    assert settings.news_limit <= 50

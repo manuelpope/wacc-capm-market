@@ -44,7 +44,9 @@ cp .env.example .env
 The app reads it when it starts, and a real environment variable always wins
 over the file. The short names of the gateway credentials file — `url`,
 `model`, `user` and `MMX-API-KEY_VIRTUAL` — are read as aliases of the
-canonical variables. `.env` is in `.gitignore` and
+canonical variables, and only from the file: they are generic enough that a
+variable of the same name in the shell of the host is not the gateway.
+`.env` is in `.gitignore` and
 only the template is tracked.
 
 Run it in Docker instead:
@@ -54,7 +56,9 @@ docker compose up --build
 ```
 
 The store lives in a volume named `wacc-data`, and the env file is mounted
-read-only at `/app/.env`, so the secrets never enter an image layer.
+read-only at `/app/.env`, so the secrets never enter an image layer. The port
+is published on the loopback of the host only: the tool is for local use, and
+nothing of the machine it runs on is exposed to the network it is attached to.
 
 A host without `/etc/resolv.conf` leaves the containers without a resolver,
 and Yahoo Finance stops answering. When that is the case, give the service a
@@ -64,7 +68,7 @@ resolver in a `docker-compose.override.yml`:
 services:
   wacc-lab:
     ports: !override
-      - "5001:8000"
+      - "127.0.0.1:5001:8000"
     dns:
       - 192.168.0.160
 ```
@@ -80,14 +84,27 @@ Run the tests:
 
 The test suite never touches the network: the API tests inject a fake provider.
 
+There is one test that does, the end to end one: it starts the application as
+it is started in production, with Yahoo Finance and the model gateway, and
+walks the whole flow — pick a ticker, read the analysis, change an input, read
+the grid, put everything back. It is not part of the normal run, and it uses a
+database of its own so that it never touches yours:
+
+```bash
+WACC_LAB_E2E=1 .venv/bin/python -m pytest tests/test_e2e.py -q
+```
+
+It takes a few minutes: it pays for the model, and the model is asked for
+the comparable companies and for the review of each company it sees.
+
 ---
 
 ## The documentation
 
 There is a wiki in [`docs/`](docs/), written as plain HTML with no build step:
-nine pages that cover the quick start, the methodology, the analyst fallback,
-the sensitivity grid, the interface, the API, the architecture and the honest
-list of what the tool cannot do.
+ten pages that cover the quick start, the methodology, why the model holds and
+where it does not, the analyst fallback, the sensitivity grid, the interface,
+the API, the architecture and the honest list of what the tool cannot do.
 
 While the server is running it is served at
 <http://127.0.0.1:8000/wiki/> (FastAPI keeps `/docs` for its own interactive
@@ -118,6 +135,8 @@ quarterly income, balance and cash-flow statements).
 companies that buy back stock (Apple reports ~142%). ROE is therefore taken from
 trailing net income over average book equity, which is closer to the textbook
 definition — but it is still inflated for companies shrinking their equity.
+The two windows are the same one: the income of the last twelve months over
+the book equity at the beginning of those twelve months and at their end.
 
 ### 2. The growth rate
 
@@ -205,6 +224,31 @@ fallback, and `WACC_LAB_LLM_MODE=completions` switches to the plain
 `/v1/completions` endpoint for those builds.
 
 ---
+
+## The comparable companies and the review of the answer
+
+The discounted cash flow says what the model believes. Two more things are put
+next to it, and both come from the analyst model.
+
+**The comparable companies.** The model is asked which companies are the
+closest comparables of this one — it knows the industry, the application does
+not. It answers with a list of symbols and a sentence for each; the application
+reads their data and computes the multiples itself (EV/EBITDA, P/E, EV/Sales
+and P/B), because the multiples Yahoo publishes are the multiples of the quote
+and are sometimes the ones of another listing. Every multiple is applied on its
+own and the answer is the median of what they say. When the model is not there,
+the companies of the same sector in the catalogue are the fallback.
+
+**The review of the answer.** The model is given the numbers the application
+computed — the cost of equity and of debt, the weights, the growth rate, the
+share of the value that the terminal value carries, the value per share and
+the value by multiples — and is asked which of them do not hold together. It
+does not compute anything and it does not get a calculator: it is given the
+numbers and it points at the ones that disagree. The notes travel with the
+answer, with a severity.
+
+Both are the best effort: a model that cannot be reached leaves the answer
+without comparables and without a review.
 
 ## Sensitivity (WACC x g)
 
@@ -329,6 +373,28 @@ Configuration via environment variables:
 ```bash
 WACC_LAB_DB=/path/to/db.sqlite       # default: data/wacc_lab.db
 WACC_LAB_TTL_HOURS=24                # default: 24
+WACC_LAB_LOG_LEVEL=INFO              # DEBUG, INFO, WARNING or ERROR
+```
+
+The rules of the business live in one place (`src/wacc_lab/policy.py`) and
+every answer reports the ones that were applied, so the reader knows which
+policy produced the number:
+
+```bash
+WACC_LAB_EQUITY_RISK_PREMIUM=0.05      # the premium of the market over the risk-free rate
+WACC_LAB_GROWTH_CEILING=0.05           # the ceiling of the perpetual growth
+WACC_LAB_MAX_WACC_SPREAD=0.03          # the minimum distance between the WACC and g
+WACC_LAB_NORMALIZATION_YEARS=3         # the years the base cash flow is the average of
+WACC_LAB_PROJECTION_YEARS=5            # the years the cash flow is projected for
+WACC_LAB_DEFAULT_TAX_RATE=0.21         # when the provider has no tax rate
+WACC_LAB_DEFAULT_RISK_FREE_RATE=0.04   # when the 10-year yield cannot be read
+WACC_LAB_COST_OF_DEBT_SPREAD=0.015     # when the cost of debt cannot be computed
+WACC_LAB_DEFAULT_BETA=1.0              # when no beta can be read or computed
+WACC_LAB_TERMINAL_VALUE_SHARE_LIMIT=0.85   # above this, the result lives on the perpetuity
+WACC_LAB_EXTREME_UPSIDE_LIMIT=5.0      # above this, the answer is more sensitive than the price
+WACC_LAB_RATING_BANDS=                 # the synthetic rating table, as a JSON list
+WACC_LAB_COST_OF_DEBT_COUPON_GAP=0.01  # above this gap between coupon and yield, the answer warns
+WACC_LAB_MAX_COST_OF_DEBT=0.20         # the ceiling of the cost of debt
 ```
 
 The analyst model takes its configuration the same way:
@@ -347,7 +413,11 @@ WACC_LAB_LLM_ENABLED=1
 A base URL that carries only a host and a port gets the `/v1` prefix of the
 OpenAI-compatible API. The short names of the gateway credentials file are
 read as aliases — `url`, `model`, `user` and `MMX-API-KEY_VIRTUAL` — and the
-canonical name always wins.
+canonical name always wins. The aliases are read from the file only, never
+from the shell of the host: a variable called `model` or `user` in the shell
+is not the gateway. The timeout is the deadline of the whole call, the three
+payloads the client tries included, so a model that does not answer holds a
+request for that long and no longer.
 
 ---
 
@@ -373,10 +443,18 @@ This is the honest list. None of these are hidden behind defaults.
 5. **Beta is raw.** Yahoo's 5-year monthly beta, with no Blume adjustment, no
    country risk, no size premium and no idiosyncratic risk adjustment. The ERP is
    a fixed 5.00%, not estimated.
-6. **The cost of debt is approximate.** Interest expense over the *latest* total
-   debt, not the average debt of the period. For companies that changed their
-   debt level during the year the ratio is biased, and interest expense that nets
-   against interest income understates the true cost.
+6. **The cost of debt is a synthetic estimate.** The debt trades at the
+   risk-free rate plus the spread of the rating that the interest coverage
+   implies, following the method of Damodaran. The spread table is a set of
+   published averages, not the yield of the bonds of this particular company:
+   the tool does not know the maturity of its debt, so it cannot price it, and
+   the debt is carried in the weights at its book value. The trailing coupon is
+   reported next to the estimate, and the answer warns when the two differ by
+   more than a point, which is what happens with a debt issued when the rates
+   were lower. For a bank or an insurer the rule does not apply at all: their
+   debt is deposits, so the analyst model is asked for the cost of the debt and
+   the answer says that the valuation of a financial company is indicative at
+   best.
 7. **The capital structure is incomplete.** Market cap plus total debt. Operating
    leases, pensions, minority interests, preferred stock and unfunded obligations
    are ignored.

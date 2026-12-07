@@ -75,6 +75,12 @@ def test_the_container_is_built_from_the_dockerfile(compose):
     assert "build: ." in compose
 
 
+def test_the_port_is_published_on_the_loopback_only(compose):
+    # The tool is for local use, so the port that Docker publishes is bound
+    # to the loopback of the host and not to every interface of the network.
+    assert "127.0.0.1:8000:8000" in compose
+
+
 def test_git_ignores_the_env_file():
     # The file is there, and git does not want to know about it.
     result = subprocess.run(

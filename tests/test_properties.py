@@ -76,7 +76,9 @@ def test_the_valuation_is_monotonic_in_the_discount_rate_and_in_growth():
         if growth >= wacc:
             continue
 
-        def value(wacc_value: float, growth_value: float) -> float:
+        def value(
+            wacc_value: float, growth_value: float, base_fcf: float = base_fcf
+        ) -> float:
             return compute_valuation(
                 ValuationInputs(
                     base_fcf=base_fcf,

@@ -55,7 +55,8 @@
           </tr>
           <tr>
             <th>Cost of debt</th>
-            <td>Interest expense ÷ total debt</td>
+            <td><code>Rf + spread</code>, the spread of the synthetic rating that
+            the interest coverage implies</td>
             <td><code>Rf + 1.5%</code>, and the analyst model is asked</td>
           </tr>
           <tr>
@@ -95,8 +96,11 @@
         Yahoo's <code>returnOnEquity</code> is inflated for companies that buy
         back stock — Apple reports around 142%. The tool therefore recomputes
         ROE from trailing net income over average book equity, which is closer
-        to the textbook definition. It is still inflated for a company that is
-        shrinking its equity, and the growth cap exists partly because of that.
+        to the textbook definition. The two windows are the same: the income
+        of the last twelve months over the book equity at the beginning of
+        those twelve months and at their end. It is still inflated for a
+        company that is shrinking its equity, and the growth cap exists partly
+        because of that.
       </p>
     </div>
 
@@ -144,7 +148,22 @@
     <p>
       A manual growth rate is not subject to the ceiling — you are allowed to
       believe something else — but it still obeys the minimum spread, and the
-      interface says that it was capped.
+      interface says that it was capped. A manual rate that contradicts the
+      one the fundamentals imply is reported as well.
+    </p>
+
+    <p>
+      The two numbers are policy, and they are configurable:
+      <code>WACC_LAB_GROWTH_CEILING</code> and <code>WACC_LAB_MAX_WACC_SPREAD</code>
+      change them for the whole application, and every answer reports the ones
+      that were applied, so the reader knows which policy produced the number.
+    </p>
+
+    <p>
+      The same is true of the rest of the rules: the premium of the market,
+      the horizons, and the values used when the provider cannot supply one
+      live in <code>src/wacc_lab/policy.py</code>, are read from the
+      environment, and travel with every answer under <code>policy</code>.
     </p>
 
     <div class="note info">

@@ -223,3 +223,69 @@ table.grid-table td.fragile { border: 1px dashed var(--warn); }
   main { padding: 16px 14px 40px; }
   .headline { gap: 20px; }
 }
+
+/* The value by multiples and what the model finds. */
+
+.peers {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.peers th,
+.peers td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+}
+
+.peers th:first-child,
+.peers td:first-child,
+.peers th:last-child,
+.peers td:last-child {
+  text-align: left;
+}
+
+.peers td:last-child {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.review {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.review li {
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+
+.review-severity {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.4rem;
+  border-radius: 3px;
+  background: rgba(147, 160, 184, 0.18);
+  white-space: nowrap;
+}
+
+.review-high .review-severity {
+  background: rgba(255, 107, 107, 0.16);
+  color: var(--danger);
+}
+
+.review-medium .review-severity {
+  background: rgba(255, 176, 32, 0.16);
+  color: var(--warn);
+}
+
+.review-low .review-severity {
+  background: rgba(77, 163, 255, 0.16);
+  color: var(--accent);
+}

@@ -9,7 +9,7 @@ The helper is deliberately pure so it can be tested without a provider.
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 DEFAULT_HORIZON_YEARS = 3
 

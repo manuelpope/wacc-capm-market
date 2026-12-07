@@ -39,7 +39,16 @@ class ValuationResult:
     warnings: tuple[str, ...] = field(default_factory=tuple)
 
 
-def compute_valuation(inputs: ValuationInputs) -> ValuationResult:
+def compute_valuation(
+    inputs: ValuationInputs,
+    terminal_value_share_limit: float = 0.85,
+    extreme_upside_limit: float = 5.0,
+) -> ValuationResult:
+    if inputs.wacc <= 0:
+        # A discount rate that is not positive does not discount anything: it
+        # is the arithmetic of a number that is not a valuation. A negative
+        # beta is enough to produce one.
+        raise ValueError("the discount rate must be positive")
     if inputs.wacc <= inputs.growth_rate:
         raise ValueError(
             "the growth rate must stay below the WACC, otherwise the terminal value diverges"
@@ -85,7 +94,7 @@ def compute_valuation(inputs: ValuationInputs) -> ValuationResult:
     terminal_value_share = (
         pv_terminal / enterprise_value if enterprise_value > 0 else 0.0
     )
-    if terminal_value_share > 0.85:
+    if terminal_value_share > terminal_value_share_limit:
         warnings.append(
             f"the terminal value is {terminal_value_share:.0%} of the enterprise value, "
             "the result lives almost entirely on the perpetuity assumption"
@@ -94,7 +103,7 @@ def compute_valuation(inputs: ValuationInputs) -> ValuationResult:
         warnings.append(
             "equity value is negative, net debt exceeds the enterprise value"
         )
-    if upside_pct is not None and abs(upside_pct) > 5:
+    if upside_pct is not None and abs(upside_pct) > extreme_upside_limit:
         warnings.append(
             "the implied upside is extreme, the model is more sensitive to g and WACC than to the price"
         )

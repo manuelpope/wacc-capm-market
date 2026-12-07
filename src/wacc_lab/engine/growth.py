@@ -91,6 +91,19 @@ def apply_growth_caps(
         else:
             reasons.append("the WACC is below the minimum spread, g was set to 0")
 
+    # The last clamp can leave the spread below the minimum: with a WACC of
+    # 2% and a spread of 3% there is no growth rate that keeps both, and the
+    # result has to say so instead of pretending the rule was kept.
+    if wacc > 0 and wacc - growth < max_wacc_spread:
+        reasons.append(
+            f"no growth rate below the WACC keeps the {max_wacc_spread:.1%} spread, "
+            "the terminal value is very sensitive to this discount rate"
+        )
+        warnings.append(
+            f"the WACC is {wacc:.1%} and g is {growth:.1%}, so the terminal value "
+            "carries almost the whole answer"
+        )
+
     return growth, reasons, warnings
 
 

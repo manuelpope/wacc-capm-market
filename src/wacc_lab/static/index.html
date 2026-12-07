@@ -77,6 +77,7 @@
               <tr><th>Beta</th><td id="wacc-beta">—</td></tr>
               <tr><th>Cost of equity (CAPM)</th><td id="wacc-ke">—</td></tr>
               <tr><th>Pre-tax cost of debt</th><td id="wacc-kd">—</td></tr>
+              <tr><th>Credit of the company</th><td id="wacc-credit">—</td></tr>
               <tr><th>Tax rate</th><td id="wacc-tax">—</td></tr>
               <tr><th>After-tax cost of debt</th><td id="wacc-kd-at">—</td></tr>
               <tr><th>Debt weight</th><td id="wacc-wd">—</td></tr>
@@ -143,6 +144,31 @@
         <h2>Sensitivity <span class="hint">value per share for each WACC and g</span></h2>
         <div id="sensitivity" class="sensitivity"></div>
         <div id="sensitivity-legend" class="legend"></div>
+      </section>
+
+      <section class="card multiples-card">
+        <h2>Value by multiples <span class="hint">what the comparable companies are priced at</span></h2>
+        <table class="kv">
+          <tbody>
+            <tr><th>Value per share (DCF)</th><td id="mult-dcf">—</td></tr>
+            <tr><th>Value per share (multiples)</th><td id="mult-implied">—</td></tr>
+            <tr><th>Comparable companies</th><td id="mult-count">—</td></tr>
+          </tbody>
+        </table>
+        <div class="table-wrap">
+          <table class="peers">
+            <thead>
+              <tr><th>Company</th><th>EV/EBITDA</th><th>P/E</th><th>EV/Sales</th><th>P/B</th><th>Why</th></tr>
+            </thead>
+            <tbody id="peers-body"></tbody>
+          </table>
+        </div>
+        <ul id="multiples-warnings" class="warnings"></ul>
+      </section>
+
+      <section class="card review-card">
+        <h2>What the model finds <span class="hint">the numbers that do not hold together</span></h2>
+        <ul id="review" class="review"></ul>
       </section>
 
       <section class="card news-card">

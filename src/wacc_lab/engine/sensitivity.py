@@ -24,9 +24,13 @@ DEFAULT_MIN_SPREAD = 0.03
 
 # The grid is a matrix of valuations, so its size has to be bounded: the
 # span and the step arrive as query parameters and a careless pair of them
-# would ask for millions of cells.
+# would ask for millions of cells. The bound is also the bound of the
+# response: every cell is a number that has to be built in memory and sent,
+# so a grid of a hundred thousand cells is already a document of several
+# megabytes. Twenty thousand cells are a grid of 141 by 141, which is far
+# more than anyone reads.
 MAX_AXIS_LENGTH = 401
-MAX_CELLS = 160_000
+MAX_CELLS = 20_000
 
 
 @dataclass(frozen=True)
@@ -115,7 +119,9 @@ def compute_sensitivity(
                         current_price=current_price,
                     )
                 )
-            except ValueError:
+            except (ValueError, OverflowError, ZeroDivisionError):
+                # A cell that cannot be computed is not a number: it says so
+                # instead of failing the whole grid.
                 row.append(SensitivityCell(valid=False))
                 continue
             row.append(

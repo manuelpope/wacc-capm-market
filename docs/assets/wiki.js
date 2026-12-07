@@ -17,6 +17,7 @@
       title: "The model",
       pages: [
         { id: "methodology", label: "Methodology", href: "methodology.html" },
+        { id: "model", label: "The model, and why it holds", href: "model.html" },
         { id: "sensitivity", label: "Sensitivity (WACC x g)", href: "sensitivity.html" },
         { id: "analyst", label: "The analyst fallback", href: "analyst.html" }
       ]

@@ -23,6 +23,7 @@ EXPECTED_PAGES = {
     "index.html",
     "quickstart.html",
     "methodology.html",
+    "model.html",
     "analyst.html",
     "sensitivity.html",
     "interface.html",
@@ -117,3 +118,41 @@ def test_every_local_link_of_a_page_points_at_something(page: Path):
             continue
         target = (page.parent / link.split("#")[0]).resolve()
         assert target.exists(), f"{page.name} points at a missing {link}"
+
+
+def test_the_growth_rules_of_the_wiki_are_the_ones_of_the_code():
+    # The wiki states the rules of the tool in words. A rule that changes in
+    # the code and stays the same in the wiki is a page that lies.
+    from wacc_lab.engine.growth import (
+        DEFAULT_GROWTH_CEILING,
+        DEFAULT_MAX_WACC_SPREAD,
+    )
+
+    page = (WIKI_DIR / "methodology.html").read_text(encoding="utf-8")
+
+    assert f"g ≤ {DEFAULT_GROWTH_CEILING:.0%}" in page
+    assert f"WACC − g ≥ {DEFAULT_MAX_WACC_SPREAD:.0%}" in page
+
+
+def test_the_horizon_of_the_wiki_is_the_horizon_of_the_code():
+    from wacc_lab.engine.normalization import DEFAULT_HORIZON_YEARS
+    from wacc_lab.engine.valuation import DEFAULT_PROJECTION_YEARS
+
+    page = (WIKI_DIR / "methodology.html").read_text(encoding="utf-8")
+    # The pages are written with the lines they need, so the text is read
+    # without the line breaks.
+    page = " ".join(page.split())
+    words = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
+
+    def mentions(years: int, subject: str) -> bool:
+        return (
+            f"{years} {subject}" in page
+            or f"{words.get(years, str(years))} {subject}" in page
+        )
+
+    assert mentions(DEFAULT_HORIZON_YEARS, "fiscal years"), (
+        "the wiki does not state the horizon of the normalized cash flow"
+    )
+    assert mentions(DEFAULT_PROJECTION_YEARS, "years"), (
+        "the wiki does not state the horizon of the projection"
+    )

@@ -7,12 +7,47 @@ export in the shell. A real environment variable always wins over the file.
 
 from __future__ import annotations
 
+import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
+
+from .policy import Policy
+
+
+def _float_env(name: str, fallback: float) -> float:
+    """A number of the environment, or the fallback.
+
+    A value that is not a number, or that is not finite, is ignored: an
+    infinity in the TTL made the health endpoint answer with an error, and
+    an infinity in the timeout of the model would have made every request
+    wait forever.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return fallback
+    try:
+        value = float(raw)
+    except ValueError:
+        return fallback
+    if not math.isfinite(value):
+        return fallback
+    return value
+
+
+def _int_env(name: str, fallback: int, low: int, high: int) -> int:
+    """A whole number of the environment, inside a range."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return fallback
+    try:
+        value = int(raw)
+    except ValueError:
+        return fallback
+    return max(low, min(high, value))
 
 
 def _project_root() -> Path:
@@ -91,14 +126,32 @@ def load_env() -> bool:
     return bool(load_dotenv(path, override=False))
 
 
+def _env_file_values() -> dict[str, str]:
+    """The values of the env file, read without touching the environment."""
+    path = env_file_path()
+    if path is None:
+        return {}
+    try:
+        values = dotenv_values(path)
+    except OSError:
+        return {}
+    return {key: value for key, value in values.items() if value}
+
+
 def _aliased(canonical: str) -> str | None:
-    """The canonical variable, or its alias when the canonical one is unset."""
+    """The canonical variable, or its alias when the canonical one is unset.
+
+    The alias is read from the env file and from nowhere else. The names are
+    short and generic on purpose, in the credentials file of the gateway, and
+    a variable called `model` or `user` in the shell of the host is not the
+    gateway: reading them from the environment mixed two unrelated things.
+    """
     value = os.environ.get(canonical)
     if value:
         return value
     alias = _ALIAS_OF.get(canonical)
     if alias:
-        return os.environ.get(alias) or None
+        return _env_file_values().get(alias) or None
     return None
 
 
@@ -146,11 +199,7 @@ class LLMSettings:
         load_env()
         enabled_raw = os.environ.get("WACC_LAB_LLM_ENABLED")
         enabled = enabled_raw.strip().lower() not in {"0", "false", "no", "off"} if enabled_raw else True
-        timeout_raw = os.environ.get("WACC_LAB_LLM_TIMEOUT")
-        try:
-            timeout = float(timeout_raw) if timeout_raw else 180.0
-        except ValueError:
-            timeout = 180.0
+        timeout = _float_env("WACC_LAB_LLM_TIMEOUT", 180.0)
         base_url = _aliased("WACC_LAB_LLM_BASE_URL")
         model = _aliased("WACC_LAB_LLM_MODEL")
         return cls(
@@ -158,7 +207,7 @@ class LLMSettings:
             base_url=normalize_base_url(base_url or DEFAULT_LLM_BASE_URL),
             model=model or DEFAULT_LLM_MODEL,
             api_key=_aliased("WACC_LAB_LLM_API_KEY"),
-            timeout=timeout,
+            timeout=max(1.0, timeout),
             mode=os.environ.get("WACC_LAB_LLM_MODE", "chat"),
             user=_aliased("WACC_LAB_LLM_USER"),
             reasoning_effort=_reasoning_effort(),
@@ -173,26 +222,19 @@ class Settings:
     news_limit: int = 8
     llm: LLMSettings = LLMSettings()
     env_file: Path | None = None
+    # The rules of the business, in one place.
+    policy: Policy = field(default_factory=Policy)
+    # How much the application says about what it is doing.
+    log_level: str = "INFO"
 
     @classmethod
     def from_env(cls) -> Settings:
         load_env()
         db_path = Path(os.environ.get("WACC_LAB_DB", str(DEFAULT_DB_PATH)))
-        ttl_raw = os.environ.get("WACC_LAB_TTL_HOURS")
-        try:
-            ttl_hours = float(ttl_raw) if ttl_raw else DEFAULT_TTL_HOURS
-        except ValueError:
-            ttl_hours = DEFAULT_TTL_HOURS
-        news_ttl_raw = os.environ.get("WACC_LAB_NEWS_TTL_HOURS")
-        try:
-            news_ttl_hours = float(news_ttl_raw) if news_ttl_raw else 6.0
-        except ValueError:
-            news_ttl_hours = 6.0
-        limit_raw = os.environ.get("WACC_LAB_NEWS_LIMIT")
-        try:
-            news_limit = int(limit_raw) if limit_raw else 8
-        except ValueError:
-            news_limit = 8
+        ttl_hours = _float_env("WACC_LAB_TTL_HOURS", DEFAULT_TTL_HOURS)
+        news_ttl_hours = _float_env("WACC_LAB_NEWS_TTL_HOURS", 6.0)
+        news_limit = _int_env("WACC_LAB_NEWS_LIMIT", 8, 1, 50)
+        log_level = os.environ.get("WACC_LAB_LOG_LEVEL", "INFO").strip().upper() or "INFO"
         return cls(
             db_path=db_path,
             ttl_hours=ttl_hours,
@@ -200,4 +242,6 @@ class Settings:
             news_limit=news_limit,
             llm=LLMSettings.from_env(),
             env_file=env_file_path(),
+            policy=Policy.from_env(),
+            log_level=log_level,
         )
