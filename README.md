@@ -132,6 +132,8 @@ quarterly income, balance and cash-flow statements).
 companies that buy back stock (Apple reports ~142%). ROE is therefore taken from
 trailing net income over average book equity, which is closer to the textbook
 definition — but it is still inflated for companies shrinking their equity.
+The two windows are the same one: the income of the last twelve months over
+the book equity at the beginning of those twelve months and at their end.
 
 ### 2. The growth rate
 

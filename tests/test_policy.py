@@ -19,6 +19,7 @@ from wacc_lab.engine.growth import (
 from wacc_lab.engine.normalization import normalized_average
 from wacc_lab.engine.valuation import ValuationInputs, compute_valuation
 from wacc_lab.engine.wacc import WaccInputs, compute_wacc
+from wacc_lab.db import utcnow_iso
 from wacc_lab.policy import Policy
 
 # ---------------------------------------------------------- the cost of capital
@@ -289,3 +290,46 @@ def test_a_number_of_the_environment_that_is_not_finite_is_ignored(monkeypatch):
 
     assert policy.equity_risk_premium == 0.05
     assert policy.projection_years == 5
+
+
+def test_the_capital_structure_says_on_what_it_is_based(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from wacc_lab.api import create_app
+    from wacc_lab.db import Store
+    from wacc_lab.models import Fundamentals
+    from wacc_lab.service import AnalysisService
+
+    class OneProvider:
+        def fetch(self, ticker, use_llm=True):
+            return Fundamentals(
+                ticker=ticker,
+                name="Apple Inc.",
+                currency="USD",
+                price=100.0,
+                market_cap=1000.0,
+                shares_outstanding=10.0,
+                total_debt=200.0,
+                cash=50.0,
+                net_debt=150.0,
+                risk_free_rate=0.05,
+                beta=1.0,
+                pretax_cost_of_debt=0.06,
+                tax_rate=0.25,
+                roe=0.20,
+                retention_ratio=0.50,
+                fcf_ttm=100.0,
+                fetched_at=utcnow_iso(),
+                field_sources={"roe": "yahoo"},
+            )
+
+    service = AnalysisService(store=Store(tmp_path / "test.db"), provider=OneProvider())
+    test_client = TestClient(create_app(service))
+
+    body = test_client.get("/api/analysis/AAPL").json()
+
+    # The weights of a cost of capital are market values on both sides. The
+    # equity has one and the debt is carried at the value it was issued at,
+    # so the answer says which is which.
+    assert "market value of the equity" in body["inputs"]["capital_structure_basis"]
+    assert body["inputs"]["debt_weight"] + body["inputs"]["equity_weight"] == pytest.approx(1.0)

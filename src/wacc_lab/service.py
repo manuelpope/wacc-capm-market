@@ -431,6 +431,9 @@ class AnalysisService:
             "equity_book": fundamentals.equity_book,
             "debt_weight": wacc_result.debt_weight,
             "equity_weight": wacc_result.equity_weight,
+            "capital_structure_basis": self._capital_structure_basis(
+                fundamentals, active.debt_weight
+            ),
             "roe": fundamentals.roe,
             "retention_ratio": fundamentals.retention_ratio,
             "base_fcf": fundamentals.fcf_normalized
@@ -593,6 +596,24 @@ class AnalysisService:
             ceiling=ceiling,
             min_spread=min_spread,
         )
+
+    @staticmethod
+    def _capital_structure_basis(
+        fundamentals: Fundamentals, override: float | None
+    ) -> str:
+        """On what the weights of the capital structure are based.
+
+        The weights of a cost of capital are market values on both sides.
+        The equity has one, and the debt is carried at the value it was
+        issued at. The answer says which is which.
+        """
+        if override is not None:
+            return "the weight was set by hand"
+        if fundamentals.market_cap:
+            return "the market value of the equity against the book value of the debt"
+        if fundamentals.equity_book:
+            return "the book value of the equity against the book value of the debt"
+        return "no capital structure could be read"
 
     @staticmethod
     def _implied_growth(fundamentals: Fundamentals) -> float | None:

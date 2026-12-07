@@ -232,9 +232,31 @@ def test_the_return_on_equity_is_recomputed_and_not_taken_from_yahoo(yahoo_data)
 
     fundamentals = YahooProvider().fetch("TEST")
 
-    # 400 of net income over the average of 500 and 480 of book equity.
-    assert fundamentals.roe == pytest.approx(400.0 / 490.0)
+    # 400 of net income over the average of the book equity at the end of
+    # the twelve months (500) and at their beginning (440).
+    assert fundamentals.roe == pytest.approx(400.0 / 470.0)
     assert fundamentals.field_sources["roe"] == "yahoo"
+
+
+def test_the_return_on_equity_pairs_a_year_of_income_with_a_year_of_equity(yahoo_data):
+    # The average of two consecutive quarters would be the average of half
+    # a year, and the income that goes with it is a year.
+    payload = simple_payload()
+    payload["quarterly_balance_sheet"] = frame(
+        {
+            "Total Debt": [200.0, 200.0, 200.0, 200.0],
+            "Stockholders Equity": [1000.0, 800.0, 600.0, 400.0],
+            "Cash Cash Equivalents And Short Term Investments": [50.0, 50.0, 50.0, 50.0],
+        },
+        QUARTERS,
+    )
+    yahoo_data["TEST"] = FakeTicker(payload)
+    yahoo_data["^TNX"] = FakeTicker({"history": history([5.1])})
+
+    fundamentals = YahooProvider().fetch("TEST")
+
+    # The average of the equity at the end (1000) and a year ago (400).
+    assert fundamentals.roe == pytest.approx(400.0 / 700.0)
 
 
 def test_a_company_without_a_dividend_row_is_assumed_to_retain_everything(yahoo_data):

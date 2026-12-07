@@ -29,6 +29,11 @@ from .base import ProviderError, TickerNotFoundError
 RISK_FREE_TICKER = "^TNX"
 MARKET_TICKER = "^GSPC"
 
+# The number of quarters of a year. The trailing figures are the sum of the
+# last four of them, and the book equity that goes with them is the one at
+# the beginning of the window.
+QUARTERS_IN_A_YEAR = 4
+
 
 
 class TTLCache:
@@ -241,11 +246,18 @@ class YahooProvider:
 
         equity_series = _row_series(q_balance, BALANCE_ROWS["equity"])
         equity_latest = _value(equity_series, 0)
-        equity_previous = _value(equity_series, 1)
+        # The net income that goes with the return on equity is the one of
+        # the last twelve months, so the book equity that goes with it is
+        # the one at the beginning of those twelve months and the one at
+        # their end. The average of two consecutive quarters would be the
+        # average of half a year.
+        equity_opening = _value(equity_series, QUARTERS_IN_A_YEAR - 1)
+        if equity_opening is None:
+            equity_opening = _value(equity_series, 1)
         if equity_latest is None:
             equity_series = _row_series(a_balance, BALANCE_ROWS["equity"])
             equity_latest = _value(equity_series, 0)
-            equity_previous = None
+            equity_opening = _value(equity_series, 1)
 
         net_income_ttm, quarters_income = _ttm(
             _row_series(q_income, INCOME_ROWS["net_income"])
@@ -326,7 +338,7 @@ class YahooProvider:
         pretax_cost_of_debt, debt_source = self._cost_of_debt(
             interest_ttm, total_debt, risk_free_rate, warnings
         )
-        roe = self._roe(net_income_ttm, equity_latest, equity_previous)
+        roe = self._roe(net_income_ttm, equity_latest, equity_opening)
         roe_source = "yahoo" if roe is not None else "unavailable"
 
         retention = self._retention(dividends_ttm, net_income_ttm)
@@ -368,7 +380,7 @@ class YahooProvider:
                 total_debt = _scaled(total_debt, fx_rate)
                 cash = _scaled(cash, fx_rate)
                 equity_latest = _scaled(equity_latest, fx_rate)
-                equity_previous = _scaled(equity_previous, fx_rate)
+                equity_opening = _scaled(equity_opening, fx_rate)
                 fcf_ttm = _scaled(fcf_ttm, fx_rate)
                 fcf_normalized = _scaled(fcf_normalized, fx_rate)
                 net_income_ttm = _scaled(net_income_ttm, fx_rate)
