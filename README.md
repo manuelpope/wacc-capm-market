@@ -94,6 +94,9 @@ database of its own so that it never touches yours:
 WACC_LAB_E2E=1 .venv/bin/python -m pytest tests/test_e2e.py -q
 ```
 
+It takes a few minutes: it pays for the model, and the model is asked for
+the comparable companies and for the review of each company it sees.
+
 ---
 
 ## The documentation

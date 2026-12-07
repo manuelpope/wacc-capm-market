@@ -85,6 +85,8 @@ T15 | S11 | inline | done | fourth review: the request path never gets stuck, th
 T16 | S10 | inline | done | fourth review: the currency of the accounts, the sign of the capex, the rules of g
 T17 | S6 | inline | done | fourth review: the schema of the base, the log, the end to end test
 T18 | S10 | inline | done | fifth review: the cost of the debt is the yield at market, not the coupon
+T19 | S7 | inline | done | the comparable companies and the review of the answer, by the model
+T20 | S6 | inline | done | the wiki page that says why the model holds, and where it does not
 
 ## Log
 
@@ -228,3 +230,15 @@ Three companies with a cost of debt below the risk-free rate: their debt was iss
 **The bank.** The user decided that a financial company is resolved by the analyst model, as it already is for any other input that cannot be read: the provider reports that its "debt" is deposits, the model estimates the cost of the debt, and the answer carries a loud warning that the capital structure of a bank is not comparable with the one of an industrial company, so the valuation is indicative at best.
 
 **The measurement.** Before and after, with the real provider: AT&T 5.24% → 6.76%, Verizon 4.72% → 5.66%, Duke 5.07% → 6.55%, Microsoft 10.21% → 10.21%. The suite is 308 tests, 297 offline and 11 end to end.
+
+L29 (2026-12-07): The user asked for the kind of thing the model should resolve: the inconsistencies, and a method of multiples over comparable companies. Both are now in.
+
+**The comparable companies.** The model is asked which companies are the closest of this one — it knows the industry, the application does not — and it answers with a list of symbols and a reason for each. The application then reads their data and computes the multiples *itself*: EV/EBITDA, P/E, EV/Sales and P/B. The multiples Yahoo publishes are the multiples of the quote, and for an American depository receipt they are sometimes the ones of another listing: the enterprise value of ASML came back as 28 billion billion. Every multiple is applied on its own and the answer is the median of what they say; when the comparables do not agree with each other, that is said, because a median that none of them has is not a value.
+
+For AT&T the model named Verizon, T-Mobile, Comcast and Deutsche Telekom; for Microsoft, Oracle, Amazon, Alphabet, IBM and SAP. The value by multiples landed at $31 for AT&T against a price of $23.40, and at $460 for Microsoft against a price of $457 — while the discounted cash flow said $75 and $193. That divergence is the finding, not a bug.
+
+**The review.** The model is given the numbers the application computed, with their units, and is asked which of them do not hold together. It does not compute anything and it never changes a number. On AT&T it found that the value of the cash flow was more than double what the market pays and twice what the comparables say, that the terminal value carries 87% of the answer, and that the spread of the rating is too narrow for a company with 3.4 times coverage. On Microsoft it found that the growth rate used is far below the one the fundamentals imply, and it named the EV/Sales as the outlier among the relative valuations.
+
+Two lessons from the implementation. The first version of the review prompt carried the news headlines, and the call took 33 seconds; without them it takes one. The second is that the numbers have to be given *with their units*: the model was told "cost of debt" and complained that the WACC could not be below it, when it was looking at the cost before tax and the WACC uses the one after tax. Both are in the prompt now.
+
+The comparable companies and the review are asked to the model once and kept, so the second request for the same company is instant, and the comparables are read four at a time instead of one after the other. The suite is 322 tests, 309 offline and 13 end to end.
