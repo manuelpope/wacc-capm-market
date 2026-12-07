@@ -511,6 +511,40 @@ def test_an_override_of_infinity_is_rejected(client):
     assert "growth_rate" in response.text
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"projection_years": 10**9},
+        {"projection_years": 0},
+        {"beta": 1e308},
+        {"base_fcf": 1e308},
+        {"growth_rate": 100.0},
+        {"debt_weight": 2.0},
+    ],
+)
+def test_an_override_outside_its_range_is_refused(client, payload):
+    test_client, _ = client
+
+    # A horizon of a billion years makes the projection loop run for a
+    # billion years, and a beta of 1e308 makes the discount rate overflow.
+    # Both used to end in a 500.
+    response = test_client.post("/api/analysis/AAPL/overrides", json=payload)
+
+    assert response.status_code == 422
+
+
+def test_a_saved_override_survives_the_new_limits(client):
+    test_client, _ = client
+
+    response = test_client.post(
+        "/api/analysis/AAPL/overrides", json={"projection_years": 10, "beta": 1.2}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["valuation"]["years"] == 10
+    assert response.json()["overrides"]["beta"] == 1.2
+
+
 def test_a_negative_manual_growth_rate_is_reported_as_zero(client):
     test_client, _ = client
 
@@ -543,12 +577,14 @@ def test_a_ticker_that_is_not_a_ticker_returns_404(client):
     assert response.status_code == 404
 
 
-def test_an_empty_ticker_returns_404(client):
+def test_a_ticker_that_is_not_a_symbol_is_rejected(client):
     test_client, _ = client
 
+    # A blank ticker is not a symbol that Yahoo does not know, it is not a
+    # symbol at all: it is refused before it reaches the provider.
     response = test_client.get("/api/analysis/%20")
 
-    assert response.status_code == 404
+    assert response.status_code == 422
 
 
 def test_a_sql_injection_attempt_harms_nothing(client):
@@ -556,9 +592,9 @@ def test_a_sql_injection_attempt_harms_nothing(client):
 
     response = test_client.get("/api/analysis/AAPL%27%3B%20DROP%20TABLE%20snapshots%3B--")
 
-    # The provider is the fake one, so the ticker is unknown: the point is that
-    # the database is still there afterwards.
-    assert response.status_code in (200, 404)
+    # The ticker is not a symbol, so it is refused before it reaches the
+    # provider or the database.
+    assert response.status_code == 422
 
     tables = test_client.get("/api/health").json()
     assert tables["status"] == "ok"

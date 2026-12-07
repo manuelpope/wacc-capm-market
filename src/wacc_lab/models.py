@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Bumped whenever the shape of a snapshot changes, so a snapshot written by
 # an older version is refreshed instead of being read with missing fields.
@@ -51,17 +51,24 @@ class Fundamentals(BaseModel):
 
 
 class Overrides(BaseModel):
-    """Manual inputs that win over whatever the provider returned."""
+    """Manual inputs that win over whatever the provider returned.
 
-    beta: float | None = None
-    risk_free_rate: float | None = None
-    equity_risk_premium: float | None = None
-    pretax_cost_of_debt: float | None = None
-    tax_rate: float | None = None
-    debt_weight: float | None = None
-    growth_rate: float | None = None
-    base_fcf: float | None = None
-    projection_years: int | None = None
+    Every field carries a range. A number outside it is refused with a 422
+    instead of travelling through the whole model: an absurd horizon makes the
+    projection loop run for a billion years, and an absurd beta makes the
+    discount rate overflow. The ranges are wide enough for any honest
+    assumption and narrow enough to catch a typo.
+    """
+
+    beta: float | None = Field(default=None, ge=-10.0, le=10.0)
+    risk_free_rate: float | None = Field(default=None, ge=-0.05, le=0.25)
+    equity_risk_premium: float | None = Field(default=None, ge=-0.05, le=0.25)
+    pretax_cost_of_debt: float | None = Field(default=None, ge=-0.05, le=0.50)
+    tax_rate: float | None = Field(default=None, ge=-1.0, le=2.0)
+    debt_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    growth_rate: float | None = Field(default=None, ge=-0.5, le=0.5)
+    base_fcf: float | None = Field(default=None, ge=-1e15, le=1e15)
+    projection_years: int | None = Field(default=None, ge=1, le=20)
 
     @field_validator("*", mode="after")
     @classmethod
@@ -78,6 +85,52 @@ class Overrides(BaseModel):
         return value
 
 
+def _replace_non_finite(value: object) -> tuple[object, bool]:
+    """Replace every non-finite float with None.
+
+    Returns the value and whether anything was replaced. A number that is not
+    finite cannot be carried by a JSON response: the answer would either fail
+    with a 500 or, worse, come back as a null that nobody noticed. Leaving it
+    out and saying so is the honest version of both.
+    """
+    if isinstance(value, float):
+        if math.isfinite(value):
+            return value, False
+        return None, True
+    if isinstance(value, BaseModel):
+        changed = False
+        for name in type(value).model_fields:
+            current = getattr(value, name, None)
+            replaced, hit = _replace_non_finite(current)
+            if hit:
+                changed = True
+                try:
+                    setattr(value, name, replaced)
+                except (AttributeError, ValueError, TypeError):
+                    pass
+        return value, changed
+    if isinstance(value, dict):
+        changed = False
+        for key, item in list(value.items()):
+            replaced, hit = _replace_non_finite(item)
+            if hit:
+                changed = True
+                value[key] = replaced
+        return value, changed
+    if isinstance(value, (list, tuple)):
+        changed = False
+        items: list[object] = []
+        for item in value:
+            replaced, hit = _replace_non_finite(item)
+            changed = changed or hit
+            items.append(replaced)
+        if isinstance(value, tuple):
+            return tuple(items), changed
+        value[:] = items
+        return value, changed
+    return value, False
+
+
 class CacheInfo(BaseModel):
     status: str
     snapshot_at: str | None = None
@@ -86,36 +139,36 @@ class CacheInfo(BaseModel):
 
 
 class WaccBreakdown(BaseModel):
-    cost_of_equity: float
-    after_tax_cost_of_debt: float
-    wacc: float
-    debt_weight: float
-    equity_weight: float
-    equity_risk_premium: float
+    cost_of_equity: float | None
+    after_tax_cost_of_debt: float | None
+    wacc: float | None
+    debt_weight: float | None
+    equity_weight: float | None
+    equity_risk_premium: float | None
 
 
 class GrowthBreakdown(BaseModel):
     method: str
-    raw_growth: float
-    growth: float
+    raw_growth: float | None
+    growth: float | None
     capped: bool
     reason: str | None = None
     manual: bool = False
 
 
 class ValuationBreakdown(BaseModel):
-    base_fcf: float
-    growth_rate: float
-    wacc: float
+    base_fcf: float | None
+    growth_rate: float | None
+    wacc: float | None
     years: int
-    projected_fcf: list[float]
-    pv_explicit: float
-    terminal_value: float
-    pv_terminal: float
-    enterprise_value: float
-    net_debt: float
-    equity_value: float
-    terminal_value_share: float = 0.0
+    projected_fcf: list[float | None]
+    pv_explicit: float | None
+    terminal_value: float | None
+    pv_terminal: float | None
+    enterprise_value: float | None
+    net_debt: float | None
+    equity_value: float | None
+    terminal_value_share: float | None = None
     value_per_share: float | None = None
     upside_pct: float | None = None
 
@@ -135,6 +188,20 @@ class AnalysisResult(BaseModel):
     valuation: ValuationBreakdown | None = None
     news: list[NewsItem] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _no_number_is_not_finite(self) -> "AnalysisResult":
+        """Leave out the numbers that JSON cannot carry, and say so.
+
+        An infinity in the answer used to come back as a null with no
+        explanation: the response looked successful and said nothing.
+        """
+        _value, changed = _replace_non_finite(self)
+        if changed:
+            self.warnings.append(
+                "some of the numbers of this answer were not finite and were left out"
+            )
+        return self
 
 
 class NewsItem(BaseModel):
@@ -158,14 +225,24 @@ class SensitivityGridModel(BaseModel):
     currency: str | None = None
     price: float | None = None
     base: dict[str, float | str | None] = Field(default_factory=dict)
-    wacc_axis: list[float] = Field(default_factory=list)
-    g_axis: list[float] = Field(default_factory=list)
+    wacc_axis: list[float | None] = Field(default_factory=list)
+    g_axis: list[float | None] = Field(default_factory=list)
     cells: list[list[SensitivityCellModel]] = Field(default_factory=list)
     base_row: int = 0
     base_column: int = 0
     span: float = 0.0
     step: float = 0.0
     warnings: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _no_number_is_not_finite(self) -> "SensitivityGridModel":
+        """Leave out the numbers that JSON cannot carry, and say so."""
+        _value, changed = _replace_non_finite(self)
+        if changed:
+            self.warnings.append(
+                "some of the numbers of this grid were not finite and were left out"
+            )
+        return self
 
 
 class TickerInfo(BaseModel):

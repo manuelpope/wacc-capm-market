@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+import re
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from typing import Annotated
 
 from .config import STATIC_DIR, WIKI_DIR, Settings
 from .db import Store
@@ -19,6 +21,21 @@ from .providers.llm import LLMConfig, OpenAICompatibleClient
 from .providers.news import YahooNewsProvider
 from .providers.yahoo import YahooProvider
 from .service import AnalysisService
+
+# What a Yahoo Finance symbol looks like: letters, digits, a dot (BRK.B) and
+# the caret of an index (^GSPC). The ticker travels to the Yahoo request, to
+# the SQL query (parameterized, so it is safe there) and to the prompt of the
+# analyst model, where a symbol that carries an instruction would be an
+# injection. A pattern keeps the three of them honest. Lower case is allowed
+# because the symbol is uppercased before it is used.
+TICKER_PATTERN = r"^[A-Za-z0-9.\-^]{1,15}$"
+Ticker = Annotated[
+    str,
+    Path(
+        pattern=TICKER_PATTERN,
+        description="A Yahoo Finance symbol, for example AAPL, BRK.B or ^GSPC",
+    ),
+]
 
 
 def _without_infinities(value: object) -> object:
@@ -127,7 +144,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
 
     @app.get("/api/analysis/{ticker}", response_model=AnalysisResult)
     def analysis(
-        ticker: str,
+        ticker: Ticker,
         refresh: bool = Query(default=False, description="Recompute from Yahoo"),
         use_llm: bool = Query(
             default=True, description="Let the analyst model fill the missing inputs"
@@ -144,7 +161,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
         "/api/analysis/{ticker}/sensitivity", response_model=SensitivityGridModel
     )
     def sensitivity(
-        ticker: str,
+        ticker: Ticker,
         span: float = Query(
             default=0.02,
             ge=0.001,
@@ -173,7 +190,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
 
     @app.post("/api/analysis/{ticker}/overrides", response_model=AnalysisResult)
     def set_overrides(
-        ticker: str, overrides: Overrides, use_llm: bool = Query(default=True)
+        ticker: Ticker, overrides: Overrides, use_llm: bool = Query(default=True)
     ) -> AnalysisResult:
         try:
             return active_service.set_overrides(ticker, overrides, use_llm=use_llm)
@@ -183,7 +200,7 @@ def create_app(service: AnalysisService | None = None) -> FastAPI:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.delete("/api/analysis/{ticker}/overrides", response_model=AnalysisResult)
-    def clear_overrides(ticker: str, use_llm: bool = Query(default=True)) -> AnalysisResult:
+    def clear_overrides(ticker: Ticker, use_llm: bool = Query(default=True)) -> AnalysisResult:
         try:
             return active_service.clear_overrides(ticker, use_llm=use_llm)
         except TickerNotFoundError as exc:

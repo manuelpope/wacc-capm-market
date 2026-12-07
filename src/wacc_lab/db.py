@@ -85,6 +85,13 @@ class Store:
             conn.close()
 
     def _connect(self) -> sqlite3.Connection:
+        # The directory has to exist before the connection: sqlite3 refuses to
+        # create the file when the folder is missing, and the folder used to
+        # be created later, inside the schema step. A store pointing at a
+        # fresh path failed with "unable to open database file" on its first
+        # use. The directory is created here and not in the constructor, so
+        # that building the store still touches nothing.
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.path, timeout=15)
         conn.row_factory = sqlite3.Row
         # The application answers from a thread pool: two requests can write
@@ -104,7 +111,6 @@ class Store:
         with self._lock:
             if self._ready:
                 return
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 # The journal mode is a property of the file, so it is set
                 # once. Changing it needs an exclusive lock, which the busy

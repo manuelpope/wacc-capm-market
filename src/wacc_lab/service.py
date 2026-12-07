@@ -511,6 +511,15 @@ class AnalysisService:
                     current_price=fundamentals.price,
                 )
             )
+        except (OverflowError, ZeroDivisionError):
+            # An overflow is not a wrong answer, it is the absence of one: the
+            # discount factor or the terminal value left the range of the
+            # floats. The valuation is not reported and the reason is.
+            warnings.append(
+                "the valuation could not be computed: the numbers left the range "
+                "that a float can carry"
+            )
+            return None
         except ValueError as exc:
             warnings.append(f"the valuation could not be computed: {exc}")
             return None
